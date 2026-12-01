@@ -6,6 +6,11 @@ pyarrow
 seaborn
 scikit-learn
 scikit-image
+numpy
+scipy
+matplotlib
+pillow
+tifffile
 opencv-python-headless
 imagecodecs
 jupyter

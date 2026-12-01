@@ -26,5 +26,7 @@
     "mounts": [
         "source=/home/ahmed/Data,target=/workspaces/ATPase/data,type=bind,consistency=cached",
         "source=/home/ahmed/QP-projects,target=/workspaces/ATPase/qp-projects,type=bind,consistency=cached"
-    ]
+    ],
+
+    "remoteUser": "ubuntu"
 }
