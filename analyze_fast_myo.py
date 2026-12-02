@@ -16,9 +16,10 @@ import cv2
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+from matplotlib.ticker import FuncFormatter, LogLocator
 import numpy as np
 import pandas as pd
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont
 from scipy import ndimage as ndi
 from skimage.morphology import h_maxima
 from skimage.segmentation import watershed
@@ -29,12 +30,19 @@ LEVEL = 2
 TILE = 1024
 REASONS = {1: "crop edge", 2: "insufficient resolved area", 3: "elongated",
            4: "irregular or disrupted outline", 5: "weak boundary evidence",
-           6: "heterogeneous non-fiber or merged profile", 7: "faint background or debris"}
+           6: "heterogeneous non-fiber or merged profile", 7: "faint background or debris",
+           12: "outer tissue layer"}
 REVIEW_REASONS = {8: "merged profiles on visual review", 9: "fold or disrupted tissue on visual review",
-                  10: "longitudinal profile on visual review", 11: "non-muscle tissue on visual review"}
+                  10: "longitudinal profile on visual review", 11: "non-muscle tissue on visual review",
+                  13: "incomplete or mistraced outline on visual review"}
 FIBER_COLUMNS = ["image_id", "label", "centroid_x_level0_px", "centroid_y_level0_px",
-                 "area_um2", "min_feret_um"]
+                 "area_um2", "min_feret_um", "interior_green_median", "admitted_by_dark_rule"]
+SLIDES = {"C1": ("Control", "#95c8e8"), "C2": ("Control", "#4189bb"), "C3": ("Control", "#205480"),
+          "P1": ("Patient", "#ffd099"), "P2": ("Patient", "#f7a256"), "P3": ("Patient", "#db712c"),
+          "P10": ("Patient", "#ab461b")}
 METRICS = {"area_um2": "Cross-sectional area (µm²)", "min_feret_um": "Minimum Feret diameter (µm)"}
+BOXPLOT_FILES = {"area_um2": "cross_sectional_area_boxplot.png",
+                 "min_feret_um": "minimum_feret_diameter_boxplot.png"}
 REVIEW_COLUMNS = ["image_id", "mask_digest", "status", "review_notes"]
 
 
@@ -207,13 +215,57 @@ def physical_geometry(region, sx, sy):
     return float(widths.min()), cv2.contourArea(hull), hull
 
 
-def measure(labels, evidence, dark, scales, factors, ident, rgb=None):
+def outer_layer(labels, plausible, scales, rgb=None):
+    """Find profiles facing external fragment contours, without peeling a second layer."""
+    # Work at approximately 2 µm resolution. Join narrow septa before tracing the
+    # external contours so the outline cannot follow a vessel or interior gap.
+    step = max(1, round(2 / math.sqrt(np.prod(scales))))
+    sampled = labels[::step, ::step]
+    tissue = plausible[sampled].astype(np.uint8)
+    if not tissue.any():
+        return np.empty(0, dtype=np.int32)
+    pitch = step * math.sqrt(np.prod(scales))
+    radius = max(1, round(18 / pitch))
+    support = tissue
+    if rgb is not None:
+        # Pale connective tissue belongs to the specimen envelope even when
+        # it contains no fiber candidates. Estimate glass color at the crop border.
+        green = rgb[::step, ::step, 1]
+        border = np.concatenate((green[0], green[-1], green[:,0], green[:,-1]))
+        glass = float(np.percentile(border, 75))
+        stain = (green < glass-32).astype(np.uint8)
+        stain = cv2.morphologyEx(stain, cv2.MORPH_OPEN, ellipse(max(1, round(4/pitch))))
+        support = tissue | stain
+    envelope = cv2.morphologyEx(support, cv2.MORPH_CLOSE, ellipse(radius))
+    contours, _ = cv2.findContours(envelope, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    _, fragments = cv2.connectedComponents(envelope)
+    boxes = ndi.find_objects(fragments)
+    edge_ids = set()
+    for contour in contours:
+        x, y = contour[:,0].T
+        fragment = fragments[y[0],x[0]]
+        box = boxes[fragment-1]
+        seed = (fragments[box] == fragment) & (tissue[box] > 0)
+        if not seed.any():
+            continue
+        # Assign an exterior contour only to profiles in its own fragment.
+        nearest = ndi.distance_transform_edt(~seed, sampling=scales[::-1],
+                                             return_distances=False, return_indices=True)
+        yy, xx = nearest[:, y-box[0].start, x-box[1].start]
+        edge_ids.update(np.unique(sampled[box][yy,xx]).tolist())
+    return np.array(sorted(edge_ids), dtype=int)
+
+
+def measure(labels, evidence, dark, scales, factors, ident, rgb=None, exclude_tissue_edge=True):
     sx, sy = scales
     h, w = labels.shape
     slices = ndi.find_objects(labels)
     keep = np.zeros(len(slices) + 1, np.uint32)
     rejected = np.zeros(len(slices) + 1, np.uint8)
-    fibers = []
+    centers = np.full(len(keep), np.nan)
+    relaxed_rim = np.zeros(len(keep), dtype=bool)
+    plausible = np.zeros(len(keep), dtype=bool)
+    geometry = {}
     inner_kernel = ellipse(max(1,round(2 / math.sqrt(sx*sy))))
     if rgb is not None:
         # Compare staining within the profile, suppressing scanner grain and its bright rim.
@@ -228,6 +280,7 @@ def measure(labels, evidence, dark, scales, factors, ident, rgb=None):
         area = size * sx * sy
         if ys.start == 0 or xs.start == 0 or ys.stop == h or xs.stop == w:
             rejected[index] = 1
+            plausible[index] = area >= 18
             continue
         if area < 18:
             rejected[index] = 2
@@ -248,11 +301,13 @@ def measure(labels, evidence, dark, scales, factors, ident, rgb=None):
                 interior = region
             mean, sd = cv2.meanStdDev(rgb[box],mask=interior)
             center = np.median(rgb[box][:,:,1][interior.astype(bool)])
+            centers[index] = center
             rim_difference = bright_rim[box][boundary.astype(bool)] - float(center)
             median_rim = np.median(rim_difference)
             bright_fraction = np.mean(rim_difference > 8)
             # A bright, continuous perimeter can surround a uniformly dark, small fiber.
             clear_rim = median_rim >= 48 and bright_fraction >= .92 and sd[1,0] < 32
+            relaxed_rim[index] = median_rim >= 42 and bright_fraction >= .88 and sd[1,0] < 32
             weak_rim = median_rim < 35 and bright_fraction < .95 and area/hull_area < .86
             faint = mean[1,0] > 170 and mean[0,0]-mean[1,0] < 21
             dark_fraction = cv2.mean(dark[box],mask=interior)[0]
@@ -270,16 +325,33 @@ def measure(labels, evidence, dark, scales, factors, ident, rgb=None):
             reason = 7
         else:
             reason = 0
-        if reason:
-            rejected[index] = reason
+        rejected[index] = reason
+        plausible[index] = reason in (0, 5, 6)
+        if reason and not (reason == 6 and relaxed_rim[index] and not faint):
+            continue
+        x = (xs.start + moment["m10"]/size + 0.5) * factors[0]
+        y = (ys.start + moment["m01"]/size + 0.5) * factors[1]
+        geometry[index] = (x, y, area, feret)
+    cutoff = float(np.nanquantile(centers, .25)) if np.isfinite(centers).any() else np.nan
+    rescued = (rejected == 6) & relaxed_rim & (centers <= cutoff)
+    fibers = []
+    if exclude_tissue_edge:
+        edge_ids = outer_layer(labels, plausible, scales, rgb)
+        eligible = np.fromiter(geometry, dtype=int)
+        edge_ids = np.intersect1d(edge_ids, eligible[(rejected[eligible] == 0) | rescued[eligible]])
+        rejected[edge_ids] = 12
+    for index, values in geometry.items():
+        if rejected[index] == 6 and rescued[index]:
+            rejected[index] = 0
+        if rejected[index]:
             continue
         label = len(fibers) + 1
         keep[index] = label
-        x = (xs.start + moment["m10"]/size + 0.5) * factors[0]
-        y = (ys.start + moment["m01"]/size + 0.5) * factors[1]
-        fibers.append((ident, label, x, y, area, feret))
+        fibers.append((ident, label, *values, centers[index], bool(rescued[index])))
     counts = {name: int((rejected == i).sum()) for i, name in REASONS.items()}
-    return keep[labels], rejected[labels], pd.DataFrame(fibers, columns=FIBER_COLUMNS), counts
+    table = pd.DataFrame(fibers, columns=FIBER_COLUMNS)
+    table.attrs["dark_cutoff"] = cutoff if np.isfinite(cutoff) else None
+    return keep[labels], rejected[labels], table, counts
 
 
 def boundaries(labels):
@@ -344,6 +416,19 @@ def image_views(rgb, labels, rejected, scales, ident, dest):
         draw.text((xx+2,yy+1),str(i),fill="black",stroke_width=1,stroke_fill="white")
     canvas.save(dest/"overview.jpg",quality=92)
 
+    full = Image.fromarray(outlined(rgb, labels, rejected))
+    header = 62
+    canvas = Image.new("RGB", (max(w, 800), h+header), "white")
+    canvas.paste(full, (0, header))
+    del full
+    draw = ImageDraw.Draw(canvas)
+    font = ImageFont.truetype(str(Path(matplotlib.get_data_path())/"fonts/ttf/DejaVuSans.ttf"), 24)
+    draw.text((10,12), short_id(ident) + "   |   Cyan: measured   Orange: excluded", font=font, fill="black")
+    for i,(x,y,side) in enumerate(windows,1):
+        draw.rectangle((x,y+header,x+side,y+side+header),outline="white",width=2)
+        draw.text((x+3,y+header+2),str(i),font=font,fill="white",stroke_width=1,stroke_fill="black")
+    canvas.save(dest/"overview_full.jpg",quality=94,subsampling=0)
+
     thumb = 330
     canvas = Image.new("RGB",(thumb*len(windows),2*thumb+62),"white")
     draw = ImageDraw.Draw(canvas)
@@ -389,15 +474,48 @@ def largest_profiles(rgb, accepted, fibers, ident, dest):
     return largest
 
 
+def dark_review_panel(rgb, accepted, fibers, decisions, dest):
+    candidates = fibers.loc[fibers.admitted_by_dark_rule.astype(bool)]
+    width = 145
+    columns = min(8, max(2, len(candidates)))
+    rows = max(1, math.ceil(len(candidates)/columns))
+    panel = Image.new("RGB", (columns*width, 33+rows*(2*width+20)), "white")
+    draw = ImageDraw.Draw(panel)
+    draw.text((4,3), "Dark candidates | upper: source | lower: original automatic outline", fill="black")
+    if candidates.empty:
+        draw.text((4,25),"No newly eligible dark candidates.",fill="black")
+    boxes = ndi.find_objects(accepted) if len(candidates) else []
+    codes = decisions.set_index("label").exclusion_code if decisions is not None else {}
+    for k,obj in enumerate(candidates.itertuples()):
+        ys, xs = boxes[obj.label-1]
+        side = max(ys.stop-ys.start,xs.stop-xs.start)+20
+        x = max(0,(xs.start+xs.stop-side)//2)
+        y = max(0,(ys.start+ys.stop-side)//2)
+        box = np.s_[y:y+side,x:x+side]
+        source = rgb[box]
+        view = source.copy()
+        code = codes.get(obj.label)
+        view[boundaries(accepted[box] == obj.label)>0] = [255,168,30] if code else [15,235,206]
+        result = "pending" if code is None else ("retained" if code==0 else f"excluded {code}")
+        left, top = k%columns*width, 28+k//columns*(2*width+20)
+        draw.text((left+1,top), f"ID {obj.label} · {result}", fill="black")
+        for j,arr in enumerate((source,view)):
+            im = Image.fromarray(arr)
+            im = im.resize((max(1,round(im.width*width/max(im.size))),max(1,round(im.height*width/max(im.size)))))
+            panel.paste(im,(left,top+18+j*width))
+    panel.save(dest/"dark_candidates.jpg",quality=94)
+
+
 def apply_visual_review(accepted, excluded, fibers, largest, decisions, counts):
-    if decisions is None or largest.empty:
+    if decisions is None:
         return accepted, excluded, fibers
-    expected = largest.set_index("label").sort_index()
     reviewed = decisions.set_index("label").sort_index()
-    if not expected.index.equals(reviewed.index):
-        raise ValueError("Visual review labels differ from the current eight largest candidates")
+    expected = fibers.set_index("label")
+    if (not reviewed.index.is_unique or not largest.label.isin(reviewed.index).all()
+            or not reviewed.index.isin(expected.index).all()):
+        raise ValueError("Review must cover the largest candidates and reference unique current labels")
     geometry = ["area_um2","centroid_x_level0_px","centroid_y_level0_px","min_feret_um"]
-    if not np.allclose(expected[geometry],reviewed[geometry],rtol=0,atol=1e-6):
+    if not np.allclose(expected.loc[reviewed.index,geometry],reviewed[geometry],rtol=0,atol=1e-6):
         raise ValueError("Visual review geometry differs from the current segmentation")
     codes = np.zeros(len(fibers)+1,np.uint8)
     for label, decision in reviewed["exclusion_code"].items():
@@ -423,12 +541,15 @@ def analyze_image(arg):
     rgb, scales, factors = read_level(path, LEVEL)
     labels, evidence, dark = segment(rgb, scales)
     accepted, excluded, fibers, counts = measure(labels, evidence, dark, scales, factors, ident, rgb)
+    cutoff = fibers.attrs["dark_cutoff"]
+    dark_candidates = int(fibers.admitted_by_dark_rule.sum())
     del labels, evidence, dark
     dest = output/"images"/ident
     dest.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=dest) as tmp:
         tmp = Path(tmp)
         largest = largest_profiles(rgb,accepted,fibers,ident,tmp)
+        dark_review_panel(rgb,accepted,fibers,decisions,tmp)
         accepted, excluded, fibers = apply_visual_review(accepted,excluded,fibers,largest,decisions,counts)
         meta = {"axes":"YX","PhysicalSizeX":scales[0],"PhysicalSizeY":scales[1],
                 "PhysicalSizeXUnit":"µm","PhysicalSizeYUnit":"µm"}
@@ -439,7 +560,9 @@ def analyze_image(arg):
         fibers.to_csv(tmp/"measurements.csv", index=False)
         info = {"image_id":ident, "input":str(path), "stain":"Fast Myo", "level":LEVEL,
                 "pixel_size_xy_um":scales, "downsample_xy":factors, "shape_yx":list(accepted.shape),
-                "review_windows_xy_size":windows, "excluded_counts":counts}
+                "review_windows_xy_size":windows, "excluded_counts":counts,
+                "dark_quartile_green":cutoff, "n_dark_rule_candidates":dark_candidates,
+                "n_candidates_reviewed":len(decisions) if decisions is not None else 0}
         (tmp/"section.json").write_text(json.dumps(info, indent=2)+"\n")
         for p in sorted(tmp.iterdir()):
             os.replace(p, dest/p.name)
@@ -456,7 +579,71 @@ def metric_stats(values):
             "iqr":q75-q25, "cv_pct":100*sd/mean if n >= 2 and mean > 0 else np.nan}
 
 
-def write_report(rows, output):
+def cohort_overview(summary, all_fibers, output):
+    """Pool crops within each specimen before calculating specimen-weighted statistics."""
+    data = all_fibers.merge(summary[["image_id", "specimen", "cohort"]], on="image_id", validate="many_to_one")
+    specimen_medians = data.groupby("specimen")[list(METRICS)].median()
+
+    def describe(label, unit, sections, values):
+        counts = {"population":label, "statistical_unit":unit, "n_specimens":sections.specimen.nunique(),
+                  "n_sections":len(sections), "n_fibers":sections.n_fibers.sum(),
+                  "n_admitted_by_dark_rule":sections.n_admitted_by_dark_rule.sum(),
+                  "n_outer_tissue_layer":sections.excluded_outer_tissue_layer.sum()}
+        if "n_dark_rule_candidates" in sections:
+            counts["n_dark_rule_candidates"] = sections.n_dark_rule_candidates.sum()
+        for col in METRICS:
+            for name, q in (("median", .5), ("q25", .25), ("q75", .75)):
+                counts[f"{col}_{name}"] = values[col].quantile(q) if len(values) else np.nan
+        return counts
+
+    specimens = []
+    for specimen, sections in summary.groupby("specimen", sort=False):
+        row = describe(specimen, "fiber", sections, data.loc[data.specimen == specimen])
+        specimens.append({"cohort":sections.cohort.iloc[0], **row})
+    pd.DataFrame(specimens).to_csv(output/"specimens.csv", index=False)
+    rows = []
+    for cohort, sections in summary.groupby("cohort", sort=False):
+        medians = specimen_medians.loc[specimen_medians.index.isin(sections.specimen)]
+        rows.append(describe(cohort, "specimen median", sections, medians))
+    rows.append(describe("All specimens", "specimen median", summary, specimen_medians))
+    rows.append(describe("All profiles", "fiber", summary, data))
+    pd.DataFrame(rows).to_csv(output/"cohort.csv", index=False)
+    return rows
+
+
+def section_boxplots(rows, tables, output):
+    order = {slide:i for i,slide in enumerate(SLIDES)}
+    grouped = sorted(zip(rows,tables), key=lambda item:(order.get(item[0]["specimen"],len(order)), item[0]["image_id"]))
+    ticks = [f'{row["cohort"]} {row["specimen"]}\n{row["image_id"].rsplit("__", 1)[1]}\nn={len(table):,}'
+             for row, table in grouped]
+    for col, metric in METRICS.items():
+        fig, ax = plt.subplots(figsize=(max(7, 1.05*len(grouped)+1), 6), layout="constrained")
+        for i, (row, table) in enumerate(grouped):
+            color = SLIDES.get(row["specimen"], ("Unassigned", "#aaaaaa"))[1]
+            if len(table):
+                ax.boxplot(table[col], positions=[i], orientation="vertical", widths=.62, manage_ticks=False,
+                           patch_artist=True, boxprops={"facecolor":color,"edgecolor":"#293740"},
+                           medianprops={"color":"#141c20","linewidth":1.5},
+                           flierprops={"marker":".","markersize":2.4,"markeredgecolor":color,"alpha":.6})
+        axis_label = metric
+        if col == "area_um2" and any(len(table) for table in tables):
+            ax.set_yscale("log")
+            ax.yaxis.set_major_locator(LogLocator(base=10, subs=(1, 2, 5)))
+            ax.yaxis.set_major_formatter(FuncFormatter(lambda value, _: f"{value:,.0f}"))
+            axis_label += " · log scale"
+        else:
+            ax.set_ylim(bottom=0)
+        ax.set_title(f'{metric.split(" (")[0]} by Fast Myo section')
+        ax.set_ylabel(axis_label)
+        ax.set_xticks(range(len(grouped)), ticks, fontsize=9)
+        ax.set_xlim(-.6, len(grouped)-.4)
+        ax.set_axisbelow(True)
+        ax.grid(axis="y", alpha=.22)
+        fig.savefig(output/BOXPLOT_FILES[col], dpi=170)
+        plt.close(fig)
+
+
+def write_report(rows, output, overview=None):
     cards = []
     for row in rows:
         ident = row["image_id"]
@@ -464,10 +651,13 @@ def write_report(rows, output):
         figures = []
         for filename, title in (("overview.jpg","Section segmentation"), ("fields.jpg","Review fields"),
                                 ("distributions.png","Fiber size distributions")):
-            figures.append(f'<figure><a href="{folder}{filename}"><img loading="lazy" '
+            target = "overview_full.jpg" if filename == "overview.jpg" and overview is not None else filename
+            if target != filename:
+                title = "Section segmentation · open full resolution"
+            figures.append(f'<figure><a href="{folder}{target}"><img loading="lazy" '
                            f'src="{folder}{filename}" alt="{title}"></a><figcaption>{title}</figcaption></figure>')
         decision_text = (f' Visual review excluded {row["n_excluded_on_review"]} of the '
-                         f'{row["n_candidates_reviewed"]} largest automatic candidates.'
+                         f'{row["n_candidates_reviewed"]} individually reviewed candidates.'
                          if row["n_candidates_reviewed"] else '')
         cards.append(f'<section><h2>{escape(short_id(ident))}</h2><p>{row["n_fibers"]:,} measured profiles'
                      f' · {escape(row["status"])}. {escape(row["review_notes"])}{decision_text}</p>'
@@ -476,14 +666,51 @@ def write_report(rows, output):
                      f'<a href="{folder}exclusions.ome.tif">Exclusion mask</a> · '
                      f'<a href="{folder}measurements.csv">Section measurements</a> · '
                      f'<a href="{folder}largest_candidates.jpg">Largest candidates before review</a> · '
-                     f'<a href="{folder}largest_candidates.csv">Candidate identifiers</a></p></section>')
+                     f'<a href="{folder}largest_candidates.csv">Candidate identifiers</a>'
+                     + (f' · <a href="{folder}dark_candidates.jpg">Dark candidates and review outcomes</a>'
+                        if (output/"images"/ident/"dark_candidates.jpg").is_file() else '') + '</p></section>')
     html = """<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>Fast Myo fiber measurements</title>
 <style>body{font:16px/1.5 system-ui,sans-serif;max-width:1300px;margin:2em auto;padding:0 1.2em;color:#182b30}
 section{border-top:1px solid #bbb;padding:1em 0}a{color:#17696b}.figures{display:grid;
 grid-template-columns:repeat(auto-fit,minmax(min(280px,100%),1fr));gap:1em}img{width:100%;height:auto}
-figure{margin:0}figcaption{font-size:.9em}h2{margin-bottom:0}.mainplot{max-width:800px}</style>
+figure{margin:0}figcaption{font-size:.9em}h2{margin-bottom:0}.mainplot{max-width:800px}
+table{border-collapse:collapse;font-variant-numeric:tabular-nums}th,td{padding:.35em .65em;text-align:right;border-bottom:1px solid #ccc}
+th:first-child,td:first-child{text-align:left}.scroll{overflow-x:auto}</style>
 <h1>Fast Myo fiber measurements</h1>
+"""
+    if overview is not None:
+        html += """<h2>Cohort overview</h2><p>Each specimen contributes one median to the cohort rows.
+The pooled row gives each measured fiber equal weight. Brackets show the 25th and 75th percentiles.</p>
+<div class="scroll"><table><thead><tr><th>Population</th><th>Specimens</th><th>Sections</th><th>Measured fibers</th>
+<th>Admitted by dark rule</th><th>Outer layer excluded</th><th>Area, µm²</th><th>Min. Feret, µm</th></tr></thead><tbody>"""
+        for r in overview:
+            label = "All profiles (pooled)" if r["statistical_unit"] == "fiber" else r["population"]
+            html += f'<tr><td>{escape(label)}</td>'
+            for key in ("n_specimens","n_sections","n_fibers","n_admitted_by_dark_rule","n_outer_tissue_layer"):
+                html += f'<td>{r[key]:,}</td>'
+            for col in METRICS:
+                med, lo, hi = (r[f"{col}_{k}"] for k in ("median","q25","q75"))
+                html += f'<td>{med:,.1f} [{lo:,.1f}–{hi:,.1f}]</td>' if np.isfinite(med) else '<td>—</td>'
+            html += '</tr>'
+        html += """</tbody></table></div><p><a href="cohort.csv">Cohort statistics</a> ·
+<a href="specimens.csv">Specimen statistics</a></p>"""
+        for col, filename in BOXPLOT_FILES.items():
+            html += f'<figure><a href="{filename}"><img src="{filename}" alt="Vertical box plots of {METRICS[col]} by section"></a></figure>'
+        html += """<p>Each box shows the middle 50% of a section’s measurements. The line marks the median.
+Whiskers extend to observations within 1.5 interquartile ranges of the box. Dots show more extreme profiles.
+Area is shown on a logarithmic axis. Blue shades identify control slides and orange shades identify patient slides.</p>
+<p>Dark-rule counts are final measured profiles admitted by the relaxed texture check. Darkness uses the
+lowest quarter of interior green intensity within a section. Tissue-edge counts are otherwise eligible
+profiles facing the exterior of a fragment (exclusion code 12). Rectangular crop contact has code 1.
+These measurements describe Fast Myo staining and morphology. No fiber types have been assigned.</p>"""
+        pooled = overview[-1]
+        html += (f'<p>The relaxed dark rule proposed {pooled["n_dark_rule_candidates"]:,} interior profiles. '
+                 f'{pooled["n_admitted_by_dark_rule"]:,} are in the measurements. Open a section’s dark-candidate '
+                 'panel to compare the original stain with its outline. Review codes identify merged profiles (8), '
+                 'folded or disrupted tissue (9), longitudinal profiles (10), inclusion of non-muscle tissue (11), '
+                 'and incomplete or mistraced outlines (13).</p>')
+    html += """
 <p>Each section is summarized separately. Teal outlines mark measured profiles and amber marks exclusions.
 The coefficient of variation is 100 × sample standard deviation / mean. Visual review samples four fields per
 section. Automated outlines can miss fibers, split them, merge neighbors, or include connective tissue.</p>
@@ -526,9 +753,16 @@ def summary_reports(images, output):
         reviewed_count = sum(counts.get(name,0) for name in REVIEW_REASONS.values())
         row = {"image_id":ident, "source_slide":path.parent.name, "crop":path.name,
                "n_fibers":len(table), "n_excluded_candidates":sum(counts.values()),
-               "n_candidates_reviewed":min(8,len(table)+reviewed_count) if any(name in counts for name in REVIEW_REASONS.values()) else 0,
+               "n_candidates_reviewed":info.get("n_candidates_reviewed", min(8,len(table)+reviewed_count)
+                                               if any(name in counts for name in REVIEW_REASONS.values()) else 0),
                "n_excluded_on_review":reviewed_count,
                **{"excluded_"+k.replace(" ","_"):v for k,v in counts.items()}}
+        if "admitted_by_dark_rule" in table:
+            specimen = path.parent.name.split()[0]
+            row.update(specimen=specimen, cohort=SLIDES.get(specimen, ("Unassigned", None))[0],
+                       n_admitted_by_dark_rule=int(table.admitted_by_dark_rule.sum()),
+                       n_dark_rule_candidates=info.get("n_dark_rule_candidates", int(table.admitted_by_dark_rule.sum())),
+                       dark_quartile_green=info["dark_quartile_green"])
         row["mask_digest"] = mask_digest(dest, info)
         if (reviews is not None and "mask_digest" in reviews.columns and ident in reviews.index
                 and reviews.at[ident, "mask_digest"] == row["mask_digest"]):
@@ -593,7 +827,11 @@ def summary_reports(images, output):
     fig.suptitle("Within-section fiber size variability"+("   |   * flagged on visual review" if (summary.status=="flagged").any() else ""))
     fig.savefig(output/"variability.png",dpi=170)
     plt.close(fig)
-    write_report(rows,output)
+    overview = None
+    if "admitted_by_dark_rule" in all_fibers.columns:
+        overview = cohort_overview(summary, all_fibers, output)
+        section_boxplots(rows, tables, output)
+    write_report(rows,output,overview)
 
 
 def main():
@@ -601,7 +839,7 @@ def main():
     parser.add_argument("input_dir",type=Path,help="Processed directory containing stain folders")
     parser.add_argument("output_dir",type=Path,help="Separate destination for masks, figures and tables")
     parser.add_argument("--jobs",type=int,default=1,help="Number of section images processed concurrently")
-    parser.add_argument("--adjudications",type=Path,help="Visual decisions on the eight largest candidates per section (defaults to adjudications.csv in the output directory when present)")
+    parser.add_argument("--adjudications",type=Path,help="Visual decisions covering the eight largest and any additional reviewed candidates (defaults to adjudications.csv in the output directory when present)")
     parser.add_argument("--report-only",action="store_true",help="Rebuild plots and tables using existing measurements and review.csv")
     args = parser.parse_args()
     images = fast_myo_images(args.input_dir)

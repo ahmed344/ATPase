@@ -232,7 +232,7 @@ cython_debug/
 .cursor
 
 # Prompts
-prompt.txt
+prompts/
 
 # Marimo
 marimo/_static/

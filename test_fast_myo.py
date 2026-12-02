@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 import tifffile
 
-from analyze_fast_myo import analyze_image, apply_visual_review, measure, merge_weak_interfaces, metric_stats, physical_geometry, segment, summary_reports
+from analyze_fast_myo import analyze_image, apply_visual_review, cohort_overview, measure, merge_weak_interfaces, metric_stats, outer_layer, physical_geometry, segment, summary_reports
 
 
 class FastMyoTests(unittest.TestCase):
@@ -17,7 +17,7 @@ class FastMyoTests(unittest.TestCase):
         labels[0:10, 52:62] = 2
         evidence = np.ones(labels.shape, np.uint8)
         accepted, rejected, table, reasons = measure(
-            labels, evidence, evidence * 0, (0.5, 1.5), (4, 4), "test")
+            labels, evidence, evidence * 0, (0.5, 1.5), (4, 4), "test", exclude_tissue_edge=False)
         self.assertEqual(len(table), 1)
         row = table.iloc[0]
         self.assertAlmostEqual(row.area_um2, 150)
@@ -41,7 +41,7 @@ class FastMyoTests(unittest.TestCase):
             cv2.ellipse(rgb, center, (22,16), 0, 0, 360, color, -1)
         for tile_size in (128, 512):
             labels, evidence, dark = segment(rgb, (1,1), tile_size)
-            accepted, _, table, _ = measure(labels, evidence, dark, (1,1), (4,4), "test", rgb)
+            accepted, _, table, _ = measure(labels, evidence, dark, (1,1), (4,4), "test", rgb, exclude_tissue_edge=False)
             self.assertEqual(len(table), 3)
             self.assertEqual(len(np.unique(accepted[128,110:147])), 1)
             self.assertGreater(accepted[128,128], 0)
@@ -92,7 +92,7 @@ class FastMyoTests(unittest.TestCase):
         labels[10:20,10:20] = 1
         labels[30:44,30:44] = 2
         evidence = np.ones(labels.shape,np.uint8)
-        keep, excluded, fibers, counts = measure(labels,evidence,evidence*0,(1,1),(4,4),"test")
+        keep, excluded, fibers, counts = measure(labels,evidence,evidence*0,(1,1),(4,4),"test",exclude_tissue_edge=False)
         decisions = fibers.copy()
         decisions["exclusion_code"] = [8,0]
         keep, excluded, table = apply_visual_review(keep,excluded,fibers,fibers,decisions,counts)
@@ -104,6 +104,73 @@ class FastMyoTests(unittest.TestCase):
         decisions.loc[0,"centroid_x_level0_px"] += 1
         with self.assertRaises(ValueError):
             apply_visual_review(keep,excluded,fibers,fibers,decisions,counts)
+
+    def test_outer_layer_and_enclosed_gap(self):
+        labels = np.zeros((200, 200), np.int32)
+        outside = set()
+        for r in range(5):
+            for c in range(5):
+                if (r,c) == (2,2):  # enclosed empty space
+                    continue
+                label = 5*r+c+1
+                y, x = 20+24*r, 20+24*c
+                labels[y:y+20,x:x+20] = label
+                if r in (0,4) or c in (0,4):
+                    outside.add(label)
+        labels[160:180,160:180] = 26  # detached fragment
+        evidence = np.ones_like(labels, dtype=np.uint8)
+        accepted, rejected, table, _ = measure(labels,evidence,evidence*0,(1,1),(4,4),"test")
+        self.assertEqual(set(labels[rejected==12]), outside | {26})
+        self.assertEqual(len(table), 8)
+        self.assertTrue(np.all(accepted[labels==8]>0))
+
+    def test_specimen_weighted_cohort(self):
+        sections = pd.DataFrame({"image_id":["a","b","c"], "specimen":["C1","C1","C2"],
+                                 "cohort":["Control"]*3, "n_fibers":[5,2,1],
+                                 "n_admitted_by_dark_rule":[1,0,1], "excluded_outer_tissue_layer":[1,2,1]})
+        fibers = pd.DataFrame({"image_id":["a"]*5+["b"]*2+["c"], "area_um2":[10]*7+[30],
+                               "min_feret_um":[3]*7+[5]})
+        with TemporaryDirectory() as tmp:
+            cohort, _, pooled = cohort_overview(sections,fibers,Path(tmp))
+        self.assertEqual(cohort["area_um2_median"],20)
+        self.assertEqual(pooled["area_um2_median"],10)
+        self.assertEqual(cohort["n_specimens"],2)
+
+    def test_pale_internal_band_is_part_of_tissue(self):
+        labels = np.zeros((200,300),np.int32)
+        rgb = np.full((*labels.shape,3),235,np.uint8)
+        rgb[20:180,20:280] = 180
+        # A broad band of connective tissue separates two groups of fibers.
+        n = 0
+        for y in range(24,166,28):
+            for x in (24,52,80,108,180,208,236,262):
+                n += 1
+                labels[y:y+18,x:x+16] = n
+        plausible = np.ones(n+1,dtype=bool)
+        plausible[0] = False
+        exterior = set(outer_layer(labels,plausible,(1,1),rgb))
+        self.assertIn(labels[82,25],exterior)
+        self.assertNotIn(labels[82,109],exterior)
+        self.assertNotIn(labels[82,181],exterior)
+
+    def test_dark_rim_rescue_and_merged_interior(self):
+        labels = np.zeros((80,190),np.int32)
+        rgb = np.full((*labels.shape,3),97,np.uint8)
+        for i in range(4):
+            x = 10+i*44
+            labels[15:53,x:x+32] = i+1
+            rgb[15:53,x:x+32] = 115
+        rgb[15:53,10:26] = 30
+        rgb[15:53,26:42] = 70
+        evidence = np.ones_like(labels,dtype=np.uint8)
+        accepted, _, table, _ = measure(labels,evidence,evidence,(1,1),(4,4),"test",rgb,exclude_tissue_edge=False)
+        self.assertTrue(table.loc[table.label==accepted[25,20],"admitted_by_dark_rule"].item())
+        self.assertEqual(table.admitted_by_dark_rule.sum(),1)
+        # A two-lobed candidate with sharply different interiors exceeds the retained variation limit.
+        rgb[15:53,10:26] = 1
+        rgb[15:53,26:42] = 108
+        _, rejected, _, _ = measure(labels,evidence,evidence,(1,1),(4,4),"test",rgb,exclude_tissue_edge=False)
+        self.assertEqual(rejected[25,20],6)
 
 
 if __name__ == "__main__":
