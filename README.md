@@ -30,6 +30,22 @@ python -m tests.verify_study
 
 Shared segmentation, measurement, typing, and review routines live in `atpase/`. Pilot and search commands run as modules under `experiments/`. The search requires the frozen development and reserved references described below.
 
+## Hierarchical Bayesian comparison of fiber morphology
+
+The independent analysis in `hierarchical_bayes/` reads the published native fiber labels, section inventory, and completion record. Its [analysis configuration](hierarchical_bayes/config.yaml) uses the study YAML for paths, group membership, specimen colors, and machine limits. The dev container installs the sampler and diagnostics. In an existing Python 3.12 environment, install `python -m pip install -r .devcontainer/bayes-requirements.txt`. This workspace also has a project-local environment ready to use with `source .venv/bin/activate`.
+
+```bash
+python -m hierarchical_bayes validate
+python -m hierarchical_bayes run
+python -m hierarchical_bayes plot
+```
+
+`run` fits four models, resumes compatible saved attempts, and publishes the tables and plots. `plot` regenerates the outputs from saved posterior draws. All three commands accept `--config PATH`. Open `results/main/Fast_Myo_hierarchical_bayes/report.html` under the mounted study for the eight annotated superplots, contrast estimates, sampling diagnostics, and predictive checks.
+
+Each fiber contributes a lognormal observation for area or minimum Feret diameter. Sections are nested within people. The all-fiber fits include unresolved calls. The resolved-type fits estimate a patient/control ratio within each type and the ratio of those two ratios. The reported percent change describes the model median. PyMC integrates Gaussian coefficients using the count, mean log measurement, and within-cell sum of squared deviations, an exact factorization of the individual fiber likelihood. The saved traces contain conditional posterior draws of those coefficients. Percent changes, 95% highest-density intervals and posterior probabilities of direction follow the [reference project’s superplot convention](https://github.com/ahmed344/mito-counter/tree/22b9183b20571dbedb15bea8748eba9aafbac0d0/c3_patients).
+
+Sampling warnings trigger increased draws, tuning and target acceptance. An initial fit with systematic predictive tail misses also receives a confirmation run. The report’s chain diagnostics show R-hat, bulk and tail effective sample sizes, energy by chain, posterior densities, trace plots and rank histograms. Its model-fit figures compare observed and replicated distributions by group, then show predictive intervals for each person’s 10th, 50th and 90th percentiles. The PNG and PDF exports are under `figures/diagnostics/`.
+
 ## Cohort Fast Myo color workflow
 
 Run the C1 method on all processed Fast Myo sections in the study directory.

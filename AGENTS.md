@@ -28,3 +28,17 @@ python cropping.py data/ASCC3_patients/Raw data/ASCC3_patients/Processed_new
 - Place shared segmentation, calibrated measurement, typing and review logic in `atpase/`. The main commands are `cropping.py`, `analyze_fast_myo.py`, `type_fast_myo.py`, `color_fast_myo.py` and `native_myo_cohort.py`. Put pilot runs and parameter searches in `experiments/` and invoke them with `python -m experiments.<module>`.
 - Store cohort outputs, including earlier baselines and color review, under `results/main/` in the mounted study. Store C1 pilots, search checkpoints and reserved reference marks under `results/experiments/`. Use `python -m atpase.migrate_results` when upgrading an existing dataset. Preserve reviewed geometry, mask label identity, historical settings and source calibration.
 - Put tests in `tests/` and run `python -m unittest discover -s tests -v` from the repository root. With the reviewed dataset mounted, `python -m tests.verify_study` also compares a fresh C1 replay to the saved pilot and verifies the published native cohort and its search references.
+
+## Hierarchical Bayesian analysis
+
+Use the published native Fast Myo fiber measurements for cross-sectional area (µm²) and minimum Feret diameter (µm). Each fiber is an observation within a section crop, and each section belongs to one person. People provide the biological replication for the patient–control comparison. Include unresolved type calls in the all-fiber analysis. For the typed analysis, compare patients with controls within type 1 and type 2 and estimate the group-by-type interaction.
+
+Set priors, sampling settings and diagnostic thresholds in `hierarchical_bayes/config.yaml`. The analysis reads study paths, specimen groups and colors, and CPU and memory budgets from the root `config.yaml` through `atpase.config`.
+
+| Command from the repository root | Use |
+|---|---|
+| `python -m hierarchical_bayes validate` | Check the fiber measurements, section counts and specimen assignments against the published cohort. |
+| `python -m hierarchical_bayes run` | Fit the four models or resume compatible saved attempts, then publish the figures and report. |
+| `python -m hierarchical_bayes plot` | Regenerate figures and the report from saved posterior draws. Use this for visualization-only changes. |
+
+Open `results/main/Fast_Myo_hierarchical_bayes/report.html` under the mounted study. Review the plots in its `figures/diagnostics/` directory. R-hat, effective sample sizes, traces and rank plots assess chain agreement and sampling quality. Observed versus replicated distributions and per-person quantiles assess how well the model reproduces fiber measurements. Record run-specific findings and persistent predictive mismatches in the report.

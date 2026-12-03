@@ -9,6 +9,7 @@ ENV PIP_BREAK_SYSTEM_PACKAGES=1
 
 # Copy requirements.txt and install dependencies into the system Python environment
 COPY requirements.txt /tmp/requirements.txt
+COPY bayes-requirements.txt /tmp/bayes-requirements.txt
 RUN pip install --no-cache-dir -r /tmp/requirements.txt \
     && rm -f /tmp/requirements.txt
 

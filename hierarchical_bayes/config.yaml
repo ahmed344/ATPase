@@ -1,0 +1,35 @@
+# Study paths, specimen assignments, palettes and machine budgets come from this file.
+study_config: ../config.yaml
+input: native  # Published cohort key in the study configuration.
+output: main/Fast_Myo_hierarchical_bayes  # Relative to the study results root.
+
+# Independent Normal coefficients and half-Normal standard deviations on the natural-log scale.
+# The intercept is centered on the pooled log median for each metric and analysis.
+priors:
+  intercept: 1.5
+  group: 0.5
+  type: 0.5
+  interaction: 0.25
+  person: 0.75
+  section: 0.75
+  person_type: 0.5
+  section_type: 0.5
+  residual: 1.0  # Separate fiber-level SD in each group and resolved type.
+
+sampling:
+  seed: 20261203
+  chains: 4
+  concurrent_fits: 4  # One numerical-library thread per sampling chain.
+  memory_per_fit_gb: 3  # Decimal GB reserved per compiled model and its chains.
+  max_depth: 10  # Maximum NUTS tree depth.
+  attempts:  # Retained draws per chain, tuning steps per chain, target acceptance.
+    - {draws: 3000, tune: 4000, target_accept: 0.995}
+    - {draws: 5000, tune: 6000, target_accept: 0.997}
+    - {draws: 8000, tune: 10000, target_accept: 0.999}
+diagnostics:
+  max_rhat: 1.01
+  min_ess: 400  # Both bulk and tail effective sample sizes.
+  min_bfmi: 0.3  # Minimum energy Bayesian fraction of missing information across chains.
+  predictive_draws: 250  # Full-size replicated fiber samples for each posterior predictive check.
+  # Confirm a systematic miss once at the next sampling setting when most person/strata
+  # fall outside their 95% predictive intervals at either the 10th or 90th percentile.

@@ -1,0 +1,15 @@
+# Compatible compiled NUTS and classic ArviZ NetCDF/diagnostic interfaces.
+pymc>=5.28,<5.29
+pytensor>=2.38,<2.39
+nutpie>=0.16.8,<0.17
+arviz>=0.22,<0.23
+numba>=0.62,<0.63
+numpy>=2.0,<2.3
+scipy>=1.14,<1.17
+pandas>=2.2,<3
+matplotlib>=3.9,<3.11
+xarray>=2025.1,<2026
+h5netcdf
+h5py
+psutil
+PyYAML

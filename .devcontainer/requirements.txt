@@ -18,3 +18,4 @@ jupyter
 ipywidgets
 jupytext
 PyYAML
+-r bayes-requirements.txt
