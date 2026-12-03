@@ -1,0 +1,372 @@
+paths:  # Locate study inputs and outputs relative to the configured roots.
+  study: data/ASCC3_patients  # Study root, resolved from the directory containing this YAML file.
+  raw: Raw  # Directory under the study root that cropping scans for source NDPI slides.
+  processed: Processed  # Directory under the study root where fiber analysis reads section crops.
+  crop_output: Processed_new  # Directory under the study root where cropping writes new OME-TIFF pyramids.
+  results: results  # Directory under the study root that contains the main and experimental runs.
+  main:  # Cohort result directories, each resolved from the results directory.
+    analysis_original: main/Fast_Myo_analysis  # Location of the original cohort morphology run, retained for reference.
+    analysis: main/Fast_Myo_analysis_v2  # Location of the reviewed v2 fiber masks, measurements, and adjudications.
+    typing: main/Fast_Myo_typing  # Output directory for local stain-intensity classifications of the v2 profiles.
+    color: main/Fast_Myo_color  # Output directory for color-based outlines, classifications, and cohort reports.
+    color_review: main/Fast_Myo_color_review  # Directory for color-review panels and the decisions applied to candidate outlines.
+    native: main/Fast_Myo_native  # Output directory for full-resolution cohort masks, measurements, and reports.
+  experiments:  # Pilot and search directories, each resolved from the results directory.
+    pilot: experiments/Fast_Myo_C1_pilot  # Location of the C1 pilot outputs and the visual decisions used for replay.
+    highres: experiments/Fast_Myo_C1_highres  # Location of the full-resolution C1 comparison and its reviewed reference outlines.
+    search: experiments/Fast_Myo_native_search  # Location of native search trials, rankings, and the method selected for the cohort.
+
+specimens:  # Assign each specimen a cohort and a plot color in figure display order.
+  C1: [Control, "#95c8e8"]  # Group label and hex color used for C1 in cohort summaries and plots.
+  C2: [Control, "#4189bb"]  # Group label and hex color used for C2 in cohort summaries and plots.
+  C3: [Control, "#205480"]  # Group label and hex color used for C3 in cohort summaries and plots.
+  P1: [Patient, "#ffd099"]  # Group label and hex color used for P1 in cohort summaries and plots.
+  P2: [Patient, "#f7a256"]  # Group label and hex color used for P2 in cohort summaries and plots.
+  P3: [Patient, "#db712c"]  # Group label and hex color used for P3 in cohort summaries and plots.
+  P10: [Patient, "#ab461b"]  # Group label and hex color used for P10 in cohort summaries and plots.
+
+cropping:  # Detect whole tissue sections on slides and write each section as a pyramid.
+  level: 5  # Slide pyramid level used for tissue detection (0 is full resolution, -1 is the coarsest).
+  min_area_ratio: 0.01  # Keep a connected tissue region if it covers at least this fraction of the slide image.
+  margin_ratio: 0.05  # Pad each side of a crop by this fraction of the region's width or height.
+  hsv_upper: [179, 255, 245]  # Upper hue, saturation, and value limits for both stains in the OpenCV tissue mask.
+  stains:  # Select stain-specific detection settings by matching the end of the slide's folder name.
+    fast myo:  # Apply these detection settings to folders ending in Fast Myo.
+      hsv_lower: [0, 25, 0]  # Lower hue, saturation, and value limits for Fast Myo tissue pixels.
+      closing_ratio: 0.02  # Fraction of image height used for the closing kernel that bridges Fast Myo tissue gaps.
+    he:  # Apply these detection settings to folders ending in HE.
+      hsv_lower: [0, 95, 0]  # Lower hue, saturation, and value limits for H&E tissue pixels.
+      closing_ratio: 0.012  # Fraction of image height used for the closing kernel that bridges H&E tissue gaps.
+  tile_px: [256, 256]  # Tile height and width in pixels used to store each OME-TIFF crop.
+  pyramid_levels: 6  # Total number of image resolutions written per crop, including full resolution.
+  pyramid_downsample: 2  # Factor by which each successive pyramid level reduces image width and height.
+
+segmentation:  # Detect stained tissue and divide it into candidate fiber outlines.
+  level: 2  # Crop pyramid level used for the standard fiber analysis (0 is full resolution).
+  tile_px: 1024  # Side length in pixels of the standard segmentation tiles before padding.
+  native_tile_px: 1536  # Side length in pixels of the full-resolution segmentation tiles before padding.
+  halo_um: 80  # Extra image context in µm around each tile to suppress seams in boundary detection.
+  green_sample_stride: 16  # Spacing in reference-level pixels for sampling green intensity to estimate the tissue cutoff.
+  green_quantile: 0.95  # Quantile of sampled green intensities used as the starting point for the tissue cutoff.
+  green_offset: 42  # Intensity subtracted from the green quantile before clipping the tissue cutoff.
+  green_bounds: [170, 192]  # Lower and upper bounds on the estimated green cutoff used to identify stained tissue.
+  green_sigma_um: 1.45  # Gaussian smoothing scale in µm for green intensity used to detect tissue and bright ridges.
+  red_sigma_um: 1.15  # Gaussian smoothing scale in µm for red intensity used in the tissue mask.
+  support_red_green: 10  # Minimum smoothed red-minus-green intensity difference for a pixel to count as stained tissue.
+  support_green_margin: 10  # Extra green intensity allowed when checking the closed tissue mask against local median green.
+  closing_um: 1.5  # Radius in µm for closing small gaps in the tissue mask and watershed barriers.
+  ridge_radii_um: [2.5, 5]  # Distances in µm on either side of a pixel used to detect a bright septum between darker neighbors.
+  fine_green_sigma_um: 0.60  # Gaussian scale in µm for smoothing green before detecting fine septa or retracing outlines.
+  ridge_background_um: 9  # Gaussian scale in µm for estimating the green background beneath a bright ridge.
+  ridge_weight: 0.65  # Weight of green intensity above local background in the bright-ridge score.
+  hue_sigma_um: 1.8  # Gaussian scale in µm before detecting blue-minus-red gradients or standard blue-channel edges.
+  color_sigma_um: 2  # Gaussian scale in µm before detecting blue-minus-red edges in color-based segmentation.
+  pale_sigma_um: 2.4  # Gaussian scale in µm before detecting pale septa in the blue channel.
+  color_canny: [12, 25]  # Low and high Canny thresholds for blue-minus-red edges, scaled by pixel pitch.
+  pale_canny: [40, 80]  # Low and high Canny thresholds for pale blue-channel edges, scaled by pixel pitch.
+  blue_canny: [22, 44]  # Low and high Canny thresholds for standard blue-channel watershed barriers, scaled by pixel pitch.
+  strong_blue_canny: [32, 65]  # Low and high Canny thresholds for blue edges that support a profile rim, scaled by pixel pitch.
+  fine_ridge_sigma_um: 0.85  # Gaussian scale in µm for smoothing the fine-ridge score before testing for a septum.
+  ridge_threshold: 13  # Minimum standard ridge score for marking a watershed barrier or supporting a rim.
+  fine_rim_threshold: 19  # Minimum smoothed fine-ridge score for counting a pixel as rim evidence.
+  distance_cap_um: 65  # Maximum distance to a barrier or tissue edge used in the watershed distance map, in µm.
+  distance_sigma_um: 1  # Gaussian scale in µm for smoothing the distance map before finding seeds.
+  seed_prominence_um: 2.8  # Minimum distance-map peak prominence in µm for a standard watershed seed.
+  color_seed_prominence_um: 4.5  # Minimum distance-map peak prominence in µm for a color-based watershed seed.
+  seed_min_distance_um: 2.6  # Minimum smoothed distance in µm from a barrier or tissue edge for a seed.
+  energy_offset: 96  # Baseline watershed energy before ridge, edge, and distance contributions.
+  energy_ridge_weight: 2.6  # Amount by which a unit of ridge score raises the watershed energy.
+  energy_step_weight: 28  # Amount by which a detected color or intensity edge raises the watershed energy.
+  energy_distance_weight: 2  # Energy subtracted per µm of interior distance so watershed basins favor fiber centers.
+  rim_width_um: 1.7  # Radius in µm within which a ridge, strong edge, or unstained exterior supports an outline.
+  texture_radius_um: 3  # Radius in µm used to detect small dark spots relative to surrounding green intensity.
+  texture_threshold: 14  # Minimum local dark-spot contrast for a pixel to count toward dark texture.
+  merge_support: 0.66  # Merge otherwise eligible neighbors when the supported fraction of their shared edge is below this value.
+  min_contact_px: 5  # Minimum shared-edge length in reference pixels for an ordinary basin merge.
+  contact_fraction: 0.24  # Minimum fraction of the smaller perimeter that must be shared for an ordinary merge.
+  merge_color_limits: [17, 22]  # Maximum differences in mean green and mean blue, respectively, for an ordinary merge.
+  enclosed_fraction: 0.84  # Shared fraction of the smaller perimeter above which a basin counts as enclosed.
+  enclosed_color_limit: 35  # Maximum difference in mean blue intensity for merging an enclosed basin.
+
+measurement:  # Measure calibrated profiles and filter them by shape, boundary evidence, and stain texture.
+  min_area_um2: 18  # Minimum profile area in µm² required to keep a candidate.
+  max_aspect: 3.5  # Maximum long-to-short side ratio of the rotated bounding rectangle before exclusion as elongated.
+  min_solidity: 0.74  # Minimum profile area divided by its convex-hull area for an intact outline.
+  min_coverage: 0.65  # Minimum fraction of the profile perimeter with boundary evidence.
+  exclude_tissue_edge: true  # When true, exclude the outermost layer of profiles facing a tissue fragment's exterior.
+  envelope_closing_um: 18  # Radius in µm for joining gaps when building the tissue outline used to find outer profiles.
+  envelope_sample_um: 2  # Target spacing in µm for sampling the tissue mask when identifying fragment boundaries.
+  glass_percentile: 75  # Percentile of border green intensities used to estimate the brightness of bare glass.
+  glass_contrast: 32  # Minimum drop in green intensity below the glass estimate for a pixel to count as stained.
+  glass_opening_um: 4  # Opening radius in µm for removing small specks from the estimated stained area.
+  interior_um: 2  # Distance in µm to erode a profile before measuring its interior stain.
+  smoothing_um: 1.5  # Gaussian scale in µm used to reduce grain before measuring profile color and rim contrast.
+  bright_rim_um: 2.7  # Radius in µm for finding the brightest nearby green pixel when measuring the rim.
+  rim_pixel_contrast: 8  # Green intensity above the interior median required for a perimeter pixel to count as bright.
+  clear_rim: [48, 0.92]  # Minimum median rim contrast and bright perimeter fraction that exempt a profile from texture rejection.
+  relaxed_rim: [42, 0.88]  # Minimum median rim contrast and bright perimeter fraction for reconsidering a dark, texture-rejected profile.
+  rim_max_sd: 32  # Maximum interior green standard deviation allowed by either bright-rim rule.
+  dark_quantile: 0.25  # Quantile of profile interior green medians defining which dark profiles qualify for reconsideration.
+  weak_rim: [35, 0.95, 0.86]  # Reject a weak outline when median rim contrast, bright perimeter fraction, and solidity all fall below these cutoffs.
+  faint_green: 170  # Interior mean green above this level helps flag faint tissue when red-minus-green is also low.
+  faint_red_green: 21  # Interior mean red-minus-green below this level helps flag debris when mean green is also high.
+  dark_fraction: 0.14  # Dark-pixel fraction above which the lowest green-variability cutoff applies (alone, if RGB is unavailable).
+  texture_sd: [27, 19, 13]  # Green standard deviation cutoffs for any dark fraction, above texture_fraction, and above dark_fraction.
+  texture_fraction: 0.025  # Minimum dark-pixel fraction that activates the intermediate green-variability test.
+
+review:  # Choose visual review fields and match reviewed outlines across runs of the same section.
+  overlap_fraction: 0.10  # Minimum overlap as a fraction of either outline for an old and new profile to be compared.
+  carry_iou: 0.90  # Minimum intersection over union (IoU) of two outlines for a previous exclusion to carry forward.
+  recovery_max_occupied: 0.035  # Maximum fraction of an old outline that may be occupied or blocked when recovering it.
+  recovery_min_contrast: 35  # Minimum median green rim-to-interior contrast for the bright-rim recovery test.
+  recovery_rim_fraction: 0.85  # Minimum fraction of bright perimeter pixels for the bright-rim recovery test.
+  largest_candidates: 8  # Number of the largest automatic profiles per section to show in the size review.
+  field_side_um: 275  # Target side length in µm for a square visual review field.
+  field_min_px: 48  # Minimum review-field side in pixels, limited by the size of the image.
+  field_sample_px: 5  # Pixel spacing for estimating tissue fraction and stain intensity in candidate fields.
+  field_green_limit: 205  # Upper green intensity limit for a sampled pixel to count as tissue in a review field.
+  field_red_green: 7  # Minimum red-minus-green intensity for a sampled pixel to count as tissue in a review field.
+  field_tissue_fraction: 0.60  # Keep a review field when the fraction of tissue pixels in its sample exceeds this value.
+  field_quantiles: [0.18, 0.50, 0.82, 0.65]  # Quantiles of candidate fields' median tissue green intensities to target, in selection order.
+  field_spacing: 1.5  # Minimum separation of selected fields, measured in multiples of the field width.
+  unresolved_field_min_profiles: 8  # Minimum profile count for an extra review field highlighting unresolved classifications.
+  match_radius_scale: 2.4  # Multiplier on the square root of profile area in pixels to set the outline search radius.
+  match_padding_px: 8  # Extra pixels added to the outline search radius when matching reviewed profiles.
+
+figures:  # Set the shared histogram scale for comparing morphology across sections.
+  histogram_quantile: 0.995  # Cohort quantile defining the start of the overflow bin for each morphology metric.
+  histogram_bins: 40  # Number of equal-width bins below the overflow bin for each metric.
+
+typing:  # Fit local stain-intensity models and decide when they support a classification.
+  neighbors: [64, 128]  # Maximum counts of other profiles used for each neighborhood fit within a tissue fragment.
+  radius_um: 400  # Maximum distance in µm from a profile to neighbors eligible for its local model.
+  min_neighbors: 32  # Minimum eligible neighbor count required to fit the local intensity model.
+  min_bic_gain: 6  # Minimum drop in Bayesian information criterion required to support two intensity groups over one.
+  min_separation_sd: 2  # Minimum separation of the two intensity means in shared standard deviations.
+  min_probability: 0.90  # Minimum model probability needed for a call when the supported neighborhood fits agree.
+  random_seed: 0  # Seed used to initialize the Gaussian mixture fits reproducibly.
+
+pilot:  # Identify the reviewed C1 crop and set the rules for comparing or recovering native outlines.
+  image_id: 'C1 P745852 _ 2024-09-05 13.36.15__5504_20512'  # Links the C1 crop to its saved outlines, landmarks, and review decisions.
+  guided_max_occupied: 0.15  # Maximum fraction of a prior outline allowed to be blocked during guided native retracing.
+  rim_ridge_threshold: 10  # Minimum green intensity above local background that counts as a bright rim.
+  rim_hue_threshold: 3.2  # Minimum blue-minus-red gradient in intensity units per µm that counts as rim evidence.
+  guided_rim_fraction: 0.65  # Minimum edge fraction with ridge or hue evidence to accept a guided retrace that fails the bright-rim test.
+  retrace_band_um: 2.5  # Distance in µm either side of the prior outline within which the watershed may retrace it.
+  retrace_pad_um: 15  # Extra image margin in µm around the prior outline for retracing and background estimation.
+  retrace_background_um: 4  # Gaussian scale in µm for the local green background subtracted during retracing.
+  rim_background_um: 3.5  # Gaussian scale in µm for the local green background used to detect bright rims.
+  rim_width_um: 1  # Radius in µm around a detected ridge or hue edge that counts as supporting the rim.
+  candidate_coverage: 0.75  # Minimum fraction of a native candidate lying inside a prior outline to consider a match.
+  prior_min_share: 0.12  # Minimum fraction of the prior outline covered by a native candidate to consider a match.
+  competing_prior_share: 0.25  # Flag a competing match when coverage of a second prior outline exceeds this fraction and the next cutoff is met.
+  competing_native_share: 0.07  # Veto that match when the second prior outline also contains more than this fraction of the native candidate.
+  combined_coverage: 0.70  # Minimum fraction of a prior outline jointly covered by candidates before testing a split.
+  split_min_length_um: 5  # Minimum length in µm of each candidate's edge inside the prior outline to accept a split.
+  additional_native_share: 0.10  # Upper limit on the fraction of a native candidate covered by all prior outlines to count it as additional.
+  additional_prior_share: 0.20  # Upper limit on the fraction of each prior outline covered by an additional native candidate.
+  dense_donor:  # First nine native settings, in order, for the dense watershed that supplies recovery candidates.
+    - 1.1  # Donor watershed seed prominence (µm).
+    - 29  # Donor septum ridge-score threshold.
+    - 0.5  # Donor shared-edge support cutoff for merging.
+    - 0.70  # Donor minimum profile solidity.
+    - 0.65  # Donor dividing-edge support required for a split.
+    - 18  # Donor tissue-envelope closing radius (µm).
+    - 7  # Donor green tissue cutoff adjustment (intensity units).
+    - 3  # Donor hue-gradient cutoff (intensity units per µm).
+    - 0.35  # Donor prior-outline coverage required for a match.
+  confirmation_green_offset: -19  # Green cutoff adjustment for a second donor run used to confirm recovered outlines.
+
+native:  # Define the default full-resolution watershed, outline matching, and optional recovery pass.
+  seed_prominence: 4.5  # Minimum distance-map peak prominence in µm for a fine native watershed seed.
+  septum_threshold: 29  # Minimum smoothed ridge score for a fine septum to act as a watershed barrier.
+  merge_support: 0.66  # Merge eligible native neighbors when the supported fraction of their shared edge is below this value.
+  min_solidity: 0.74  # Minimum ratio of profile area to convex-hull area for retaining a native outline.
+  split_support: 0.65  # Minimum fraction of each dividing edge with rim evidence for splitting a prior outline.
+  closing_um: 18  # Radius in µm for closing gaps in the native tissue envelope when identifying outer profiles.
+  green_offset: 0  # Intensity added to the native green tissue cutoff. Higher values admit brighter pixels.
+  hue_threshold: 5  # Minimum blue-minus-red gradient in intensity units per µm for a native watershed barrier.
+  prior_coverage: 0.70  # Minimum fraction of a prior outline covered by a single matching native candidate to accept it.
+  recovery_solidity: 0  # Minimum area-to-convex-hull ratio for a donor outline. Zero disables dense recovery.
+  recovery_contrast: 35  # Minimum median green rim-to-interior contrast for restoring a dense donor outline.
+  recovery_agreement: 0  # Minimum outline IoU with the confirmation run to allow recovery. Zero skips confirmation.
+
+search:  # Design, schedule, and rank C1 trials of the native segmentation method.
+  grid:  # Candidate values for the first six native settings, used for individual and combined trials.
+    - [4.5, 3, 3.75]  # Trial values for watershed seed prominence (µm).
+    - [29, 24, 34]  # Trial values for septum ridge-score threshold.
+    - [0.66, 0.50, 0.58]  # Trial values for shared-edge support cutoff for merging.
+    - [0.74, 0.68, 0.71]  # Trial values for minimum profile solidity.
+    - [0.65, 0.55, 0.75]  # Trial values for dividing-edge support required for a split.
+    - [18, 12, 25]  # Trial values for tissue-envelope closing radius (µm).
+  random_seed: 550420512  # Seed for shuffling grid combinations before selecting the initial trial order.
+  mixed_trials: 64  # Target number of combined settings in the initial design after covering all parameter pairs.
+  min_active_hours: 8  # Minimum hours of active testing required before freezing the search finalist.
+  target_hours: 8.20  # Elapsed hours from search start at which the coordinator aims to stop launching trials.
+  max_hours: 10  # Hard elapsed-time budget in hours used for scheduling and validating the finalist freeze.
+  poll_seconds: 20  # Seconds between checks for completed trials and available worker slots.
+
+  local:  # Vary one setting at a time around the leader from the initial search.
+    steps:  # Base increment for each of the first six native settings, in native order.
+      - 0.25  # Step for watershed seed prominence (µm).
+      - 1.5  # Step for septum ridge-score threshold.
+      - 0.035  # Step for shared-edge support cutoff for merging.
+      - 0.01  # Step for minimum profile solidity.
+      - 0.04  # Step for dividing-edge support required for a split.
+      - 2.0  # Step for tissue-envelope closing radius (µm).
+    multipliers: [-2, -1, 1, 2]  # Signed factors applied to each base increment to test values on both sides of the leader.
+  boundary:  # Test how changes in tissue detection and edge thresholds affect native outlines.
+    alternate_base_solidity: 0.68  # Minimum profile solidity for the alternate baseline in the green and hue sweep.
+    alternate_merge_support: 0.58  # Shared-edge support cutoff below which eligible neighbors merge in the alternate sweep.
+    green_offsets: [0, -8, -16]  # Adjustments to the green tissue cutoff tested across the baseline and leading settings.
+    hue_thresholds: [3.5, 4.25, 5, 6.25]  # Minimum color gradients tested as barriers across the baseline and leading settings.
+    septum_thresholds: [27.0, 31.0]  # Minimum bright-ridge scores tested as barriers in the alternate boundary sweep.
+    solidities: [0.69, 0.725]  # Minimum profile-to-hull area ratios tested in the alternate boundary sweep.
+    alternate_offsets: [-8, -16]  # Green tissue cutoff adjustments paired with alternate seed and septum settings.
+    alternate_seeds: [3.5, 4.25]  # Watershed seed prominences in µm tested in the alternate boundary sweep.
+    alternate_hue: [3.5, 4.25]  # Minimum color gradients tested with the alternate seed and septum settings.
+  guidance:  # Test how much of a prior outline a single native candidate must cover to be accepted.
+    base_solidities: [0.68, 0.71]  # Minimum profile solidities used to build baselines for the prior-coverage sweep.
+    base_settings:  # Additional baselines for testing prior coverage, each in the order of the first six native settings.
+      - [3.75, 29, 0.58, 0.68, 0.65, 18]
+      - [3, 32, 0.66, 0.68, 0.55, 18]
+    alternate_solidity: 0.71  # Fixed minimum profile solidity for the alternate green, hue, and coverage combinations.
+    prior_coverage: [0.35, 0.4, 0.5, 0.6, 0.77]  # Minimum fractions of a prior outline that one native match must cover, tested at each baseline.
+    green_offsets: [-8, -16]  # Green tissue cutoff adjustments tested with alternate coverage values.
+    hue_thresholds: [3.5, 4.25]  # Minimum color gradients tested with alternate green and coverage values.
+    alternate_coverage: [0.35, 0.5]  # Prior-outline coverage cutoffs tested jointly with green and hue thresholds.
+  balanced:  # Test individual and combined changes around the leading qualifying trial.
+    random_seed: 550406  # Seed for shuffling boundary settings and sampling merge, split, and closing values.
+    seeds: [3.75, 4.5]  # Watershed seed prominences in µm tested in the combined trials.
+    septa: [27.0, 31.0]  # Minimum bright-ridge scores used to mark septa in the combined trials.
+    offsets: [-4.0, -10.0]  # Adjustments to the green tissue cutoff used in the combined trials.
+    hue: [4.0, 5.0]  # Minimum color gradients used as barriers in the combined trials.
+    coverage: [0.28, 0.335, 0.37, 0.42]  # Prior-outline coverage thresholds, paired by position with the solidity values.
+    solidity: [0.68, 0.7, 0.72, 0.74]  # Minimum profile solidities, paired by position with the coverage values.
+    merge: [0.52, 0.6, 0.66]  # Shared-edge support cutoffs sampled for merging eligible neighboring basins.
+    split: [0.55, 0.65, 0.75]  # Dividing-edge support fractions sampled for accepting splits of prior outlines.
+    closing: [15.0, 18.0, 22.0]  # Tissue-envelope closing radii in µm sampled for the combined trials.
+    individual:  # Vary each of these settings alone while keeping the other values at the leader's settings.
+      seed_prominence: [3.75, 4.0, 4.25, 4.75, 5.0]  # Watershed seed prominences in µm to test individually.
+      septum_threshold: [26.0, 27.5, 30.5, 32.0]  # Minimum ridge scores to test individually for detecting native septa.
+      merge_support: [0.52, 0.58, 0.625, 0.7]  # Shared-edge support cutoffs to test individually for merging native basins.
+      min_solidity: [0.665, 0.685, 0.7, 0.715, 0.73]  # Minimum profile-to-hull area ratios to test individually for accepting outlines.
+      split_support: [0.55, 0.6, 0.7, 0.75]  # Dividing-edge support fractions to test individually for accepting splits.
+      closing_um: [12.0, 15.0, 21.0, 24.0]  # Tissue-envelope closing radii in µm to test individually.
+      green_offset: [-3.0, -6.0, -10.0]  # Adjustments to the native green tissue cutoff to test individually.
+      hue_threshold: [3.75, 4.5, 5.5]  # Minimum blue-minus-red gradients to test individually for detecting native boundaries.
+      prior_coverage: [0.28, 0.32, 0.365, 0.38, 0.42]  # Minimum fractions of the prior outline covered by one native candidate to test individually.
+  dense_markers:  # Test how seed density and fine boundary evidence affect segmentation in dense tissue.
+    secondary_hue: 3  # Fixed minimum color gradient for a barrier in the second dense-marker sweep.
+    secondary_merge_support: 0.55  # Fixed shared-edge support cutoff for merging basins in the second dense-marker sweep.
+    seeds: [1.1, 2.25, 4.5]  # Distance-map peak prominences in µm to test how densely watershed seeds form.
+    septa: [29.0, 40.0]  # Minimum fine-ridge scores tested as barriers in the first dense-marker sweep.
+    offsets: [-19.0, 0.0, 7.0]  # Green tissue cutoff adjustments tested in the first dense-marker sweep.
+    merge_hue_pairs:  # Pairs of merge-support cutoffs and hue-gradient thresholds tested together.
+      - [0.5, 3.0]
+      - [0.66, 3.0]
+      - [0.5, 4.0]
+      - [0.66, 5.0]
+    solidities: [0.7, 0.72, 0.68, 0.74]  # Minimum profile solidities paired by position with the merge and hue combinations.
+    secondary_seeds: [0.8, 1.6]  # Seed prominences in µm tested with fixed hue and merge cutoffs in the second sweep.
+    secondary_septa: [24.0, 34.0]  # Minimum fine-ridge scores tested for barriers in the second sweep.
+    secondary_offsets: [-13.0, -23.0]  # Green tissue cutoff adjustments tested in the second sweep.
+  recovery:  # Test which unclaimed outlines from a dense watershed pass can be restored.
+    alternate_solidity: 0.72  # Minimum solidity of primary profiles for an alternate baseline in the recovery sweep.
+    solidity: [0.85, 0.89, 0.9, 0.925, 0.94, 0.95]  # Minimum donor profile-to-hull area ratios tested for restoring an outline.
+    contrast: [35.0, 40.0, 45.0, 50.0, 60.0]  # Minimum median green rim-to-interior contrasts tested for restoring an outline.
+  agreement:  # Test whether a recovered outline persists in a second segmentation.
+    solidity_contrast_pairs:  # Pairs of minimum donor solidity and rim contrast tested at each agreement cutoff.
+      - [0.85, 35.0]
+      - [0.89, 35.0]
+      - [0.925, 35.0]
+      - [0.85, 45.0]
+    iou: [0.75, 0.85, 0.9, 0.94, 0.96, 0.97, 0.98, 0.99]  # Overlap (IoU) cutoffs tested for confirming a donor outline in the second run.
+  joint:  # Combine selected primary masks with different rules for recovering donor outlines.
+    max_single_loss: 1  # Maximum drop from the baseline count of landmarks detected as single profiles when selecting primary masks.
+    solidity_contrast_iou:  # Triples of minimum donor solidity, rim contrast, and confirmation IoU tested on each selected mask.
+      - [0.85, 35.0, 0.96]
+      - [0.89, 35.0, 0.75]
+      - [0.9, 40.0, 0.85]
+      - [0.925, 35.0, 0.94]
+    max_candidates: 32  # Maximum number of distinct primary trial settings to combine with recovery rules.
+  stability:  # Vary primary segmentation settings around the leading trial with confirmed recovery.
+    random_seed: 550408  # Seed used to shuffle the combinations before sampling them for stability trials.
+    seeds: [3.25, 4.0, 4.75]  # Watershed seed prominences in µm used to build the sampled combinations.
+    septa: [26.5, 31.5]  # Minimum ridge scores for native barriers used to build the sampled combinations.
+    offsets: [-6.0, 3.0]  # Green tissue cutoff adjustments used to build the sampled combinations.
+    hue: [4.25, 5.75]  # Minimum hue gradients for native barriers used to build the sampled combinations.
+    solidity_coverage_pairs:  # Pairs of minimum profile solidity and prior-outline coverage used with each sampled combination.
+      - [0.7, 0.22]
+      - [0.72, 0.31]
+      - [0.68, 0.365]
+      - [0.75, 0.42]
+    merge: [0.6, 0.66, 0.54, 0.66]  # Merge-support cutoff for each solidity and coverage pair, in the same order.
+    split: [0.6, 0.65, 0.7, 0.65]  # Minimum dividing-edge support for each solidity and coverage pair, in the same order.
+    solidities: [0.675, 0.69, 0.705, 0.72, 0.735]  # Minimum primary profile solidities crossed with every coverage value in the final sweep.
+    coverage: [0.16, 0.22, 0.295, 0.33, 0.365, 0.39, 0.45]  # Prior-outline coverage cutoffs crossed with every solidity value in the final sweep.
+    upstream_candidates: 20  # Maximum number of shuffled seed, septum, green, and hue combinations to test.
+  extended:  # Generate additional trials by randomly adjusting settings around the current leader.
+    random_seed: 261203  # Base seed combined with the trial sequence number to reproduce random adjustments.
+    jitter:  # Maximum random change in either direction for each of the first six native settings, in order.
+      - 0.6  # Maximum change in watershed seed prominence (µm).
+      - 3  # Maximum change in septum ridge-score threshold.
+      - 0.07  # Maximum change in shared-edge support cutoff for merging.
+      - 0.035  # Maximum change in minimum profile solidity.
+      - 0.075  # Maximum change in dividing-edge support required for a split.
+      - 4  # Maximum change in tissue-envelope closing radius (µm).
+    lower:  # Lower bounds applied after adjusting each of the first six native settings, in order.
+      - 2.0  # Lower bound for watershed seed prominence (µm).
+      - 16  # Lower bound for septum ridge-score threshold.
+      - 0.3  # Lower bound for shared-edge support cutoff for merging.
+      - 0.6  # Lower bound for minimum profile solidity.
+      - 0.35  # Lower bound for dividing-edge support required for a split.
+      - 6  # Lower bound for tissue-envelope closing radius (µm).
+    upper:  # Upper bounds applied after adjusting each of the first six native settings, in order.
+      - 6.0  # Upper bound for watershed seed prominence (µm).
+      - 45  # Upper bound for septum ridge-score threshold.
+      - 0.8  # Upper bound for shared-edge support cutoff for merging.
+      - 0.82  # Upper bound for minimum profile solidity.
+      - 0.9  # Upper bound for dividing-edge support required for a split.
+      - 36  # Upper bound for tissue-envelope closing radius (µm).
+    mutation_probability: 0.67  # Probability of independently adjusting each of the first six settings in an additional trial.
+  ranking:  # Break trial-ranking ties using the distance from the native defaults.
+    distance_units:  # Divisors for the 12 native settings, in order, used to sum their scaled absolute changes from baseline.
+      - 1.5  # Ranking distance unit for watershed seed prominence (µm).
+      - 5.0  # Ranking distance unit for septum ridge-score threshold.
+      - 0.16  # Ranking distance unit for shared-edge support cutoff for merging.
+      - 0.06  # Ranking distance unit for minimum profile solidity.
+      - 0.1  # Ranking distance unit for dividing-edge support required for a split.
+      - 7.0  # Ranking distance unit for tissue-envelope closing radius (µm).
+      - 16.0  # Ranking distance unit for green tissue cutoff adjustment (intensity units).
+      - 1.5  # Ranking distance unit for hue-gradient cutoff (intensity units per µm).
+      - 0.35  # Ranking distance unit for prior-outline coverage required for a match.
+      - 0.9  # Ranking distance unit for minimum donor solidity for recovery.
+      - 25.0  # Ranking distance unit for minimum donor rim-to-interior contrast.
+      - 0.95  # Ranking distance unit for minimum confirmation IoU for recovery.
+
+runtime:  # Set worker counts, polling intervals, and resource budgets for pipeline jobs.
+  crop_write_workers: 8  # Maximum TIFF workers encoding tiles while writing each section crop.
+  crop_read_workers: 4  # Maximum TIFF workers decoding a pyramid level when reading a section crop.
+  mask_workers: 2  # Maximum TIFF workers for reading masks and writing standard-resolution masks.
+  native_write_workers: 4  # Maximum TIFF workers encoding full-resolution output masks.
+  opencv_threads: 1  # Thread limit for OpenCV image operations in each analysis process.
+  model_threads: 1  # Thread limit for numerical libraries during local model fitting.
+  finalist_poll_seconds: 40  # Seconds the workflow waits between checks for a frozen search finalist.
+  review_poll_seconds: 30  # Seconds between checks for completed visual decisions on finalist or cohort review panels.
+  shutdown_reserve_seconds: 1800  # Seconds reserved before the hard deadline for stopping running trials.
+  extension_reserve_seconds: 2400  # Seconds kept before the hard deadline when extending the trial launch window.
+  extension_seconds: 300  # Seconds added per scheduling extension when the minimum active testing time is still unmet.
+  max_trial_attempts: 2  # Failed attempts allowed per trial before the coordinator skips that setting.
+  trial_peak_floor_gb: 12  # Lower bound in decimal GB on estimated peak trial memory when calculating available slots.
+  trial_memory_factor: 1.25  # Multiplier on estimated peak trial memory used to budget concurrent search slots.
+  jobs: 1  # Default number of sections processed concurrently by the standard analysis, typing, and color commands.
+  highres_workers: 4  # Number of tile workers used by the full-resolution C1 comparison.
+  native_workers: 5  # Number of tile workers per native cohort section or search trial.
+  native_jobs: 4  # Maximum number of concurrent native section jobs or search trials.
+  cpu_limit: 20  # Maximum number of CPU cores made available to the native cohort and search processes.
+  memory_gb: 108  # Total memory budget in decimal GB shared by concurrent native section jobs or search trials.
+  trial_memory_gb: 26.5  # Per-trial address-space limit in decimal GB for a native search process.
+  rss_throttle_gb: 100  # Combined resident memory in decimal GB above which the search stops adding workers.
+  base_memory_gb: 3  # Fixed memory allowance in decimal GB added to each cohort section estimate.
+  memory_factor: 1.45  # Multiplier on the pilot's peak memory scaled by section pixel count to budget a cohort job.

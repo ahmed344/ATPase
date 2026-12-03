@@ -9,6 +9,8 @@ import openslide
 import tifffile
 from PIL import Image
 
+from atpase.config import settings
+
 
 def _read_rgb(slide, location, level, size):
     """Composite unscanned (transparent) pixels onto the white slide background."""
@@ -40,7 +42,7 @@ def _write_crop(slide, x, y, width, height, output_path, tile_size, levels, fact
         temp_path = Path(temp.name)
     try:
         with tifffile.TiffWriter(temp_path, bigtiff=True, ome=True) as tif:
-            options = dict(tile=tile_size, compression="JPEG", photometric="rgb", maxworkers=8)
+            options = dict(tile=tile_size, compression="JPEG", photometric="rgb", maxworkers=settings("runtime")["crop_write_workers"])
             tif.write(pixels, subifds=levels - 1, metadata=metadata, **options)
             reduced = pixels
             for _ in range(1, levels):

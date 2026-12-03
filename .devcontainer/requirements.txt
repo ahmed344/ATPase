@@ -13,6 +13,8 @@ pillow
 tifffile
 opencv-python-headless
 imagecodecs
+psutil
 jupyter
 ipywidgets
 jupytext
+PyYAML

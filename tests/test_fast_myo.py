@@ -7,7 +7,11 @@ import numpy as np
 import pandas as pd
 import tifffile
 
-from analyze_fast_myo import analyze_image, apply_visual_review, cohort_overview, measure, merge_weak_interfaces, metric_stats, outer_layer, physical_geometry, segment, summary_reports
+from atpase.analysis import (
+    analyze_image, apply_visual_review, cohort_overview, metric_stats, summary_reports,
+)
+from atpase.measurement import measure, outer_layer, physical_geometry
+from atpase.segmentation import merge_weak_interfaces, segment
 
 
 class FastMyoTests(unittest.TestCase):

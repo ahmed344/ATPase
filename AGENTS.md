@@ -14,10 +14,17 @@ Record the stain as labeled. Confirm the assay and its interpretation from the s
 
 ## Current workflow
 
-Start with the existing section crops for fiber analysis. To regenerate crops in a fresh directory, run the following from the repository root in the project dev container. Image-processing dependencies are listed in `.devcontainer/requirements.txt`.
+Start with the existing section crops for fiber analysis. To regenerate crops in a fresh directory, run the following from the repository root in the project dev container. Image-processing dependencies, including PyYAML, are listed in `.devcontainer/requirements.txt`.
 
 ```bash
 python cropping.py data/ASCC3_patients/Raw data/ASCC3_patients/Processed_new
 ```
 
-`cropping.py` selects detection settings from the source slide’s parent folder and processes NDPI files recursively. `utils.py` detects tissue sections and writes full-resolution crops with image pyramids. It copies physical pixel sizes into OME metadata when the source provides them. The objects produced by this step are whole tissue sections.
+`cropping.py` selects detection settings from the source slide’s parent folder and processes NDPI files recursively. `atpase/crops.py` detects tissue sections and writes full-resolution crops with image pyramids. It copies physical pixel sizes into OME metadata when the source provides them. The objects produced by this step are whole tissue sections.
+
+## Pipeline layout and configuration
+
+- Use the repository's `config.yaml` for study paths and tunable scientific and runtime parameters. Include units and the purpose of new settings there. Resolve paths through `atpase.config` and pass the active configuration to worker processes and replay commands.
+- Place shared segmentation, calibrated measurement, typing and review logic in `atpase/`. The main commands are `cropping.py`, `analyze_fast_myo.py`, `type_fast_myo.py`, `color_fast_myo.py` and `native_myo_cohort.py`. Put pilot runs and parameter searches in `experiments/` and invoke them with `python -m experiments.<module>`.
+- Store cohort outputs, including earlier baselines and color review, under `results/main/` in the mounted study. Store C1 pilots, search checkpoints and reserved reference marks under `results/experiments/`. Use `python -m atpase.migrate_results` when upgrading an existing dataset. Preserve reviewed geometry, mask label identity, historical settings and source calibration.
+- Put tests in `tests/` and run `python -m unittest discover -s tests -v` from the repository root. With the reviewed dataset mounted, `python -m tests.verify_study` also compares a fresh C1 replay to the saved pilot and verifies the published native cohort and its search references.
