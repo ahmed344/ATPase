@@ -34,17 +34,25 @@ Shared segmentation, measurement, typing, and review routines live in `atpase/`.
 
 The independent analysis in `hierarchical_bayes/` reads the published native fiber labels, section inventory, and completion record. Its [analysis configuration](hierarchical_bayes/config.yaml) uses the study YAML for paths, group membership, specimen colors, and machine limits. The dev container installs the sampler and diagnostics. In an existing Python 3.12 environment, install `python -m pip install -r .devcontainer/bayes-requirements.txt`. This workspace also has a project-local environment ready to use with `source .venv/bin/activate`.
 
+Edit `participants.patients` and `participants.controls` in the analysis configuration to choose who enters all four fits. Each selected person contributes all their sections. `validate` lists the included IDs and results directory. The full cohort uses the configured `output` directory. Each subset gets a sibling directory ending in `_subset_<hash>`, and reordering the same IDs reuses that directory. Older configurations that omit `participants` include the full study cohort.
+
 ```bash
 python -m hierarchical_bayes validate
 python -m hierarchical_bayes run
 python -m hierarchical_bayes plot
 ```
 
-`run` fits four models, resumes compatible saved attempts, and publishes the tables and plots. `plot` regenerates the outputs from saved posterior draws. All three commands accept `--config PATH`. Open `results/main/Fast_Myo_hierarchical_bayes/report.html` under the mounted study for the eight annotated superplots, contrast estimates, sampling diagnostics, and predictive checks.
+`run` fits four models, resumes compatible saved attempts, and publishes the tables and plots. `plot` regenerates the outputs from saved posterior draws. All three commands accept `--config PATH`. Open `results/main/Fast_Myo_hierarchical_bayes/report.html` under the mounted study for the group and type comparisons, within-person section differences, sampling diagnostics, and predictive checks.
 
 Each fiber contributes a lognormal observation for area or minimum Feret diameter. Sections are nested within people. The all-fiber fits include unresolved calls. The resolved-type fits estimate a patient/control ratio within each type and the ratio of those two ratios. The reported percent change describes the model median. PyMC integrates Gaussian coefficients using the count, mean log measurement, and within-cell sum of squared deviations, an exact factorization of the individual fiber likelihood. The saved traces contain conditional posterior draws of those coefficients. Percent changes, 95% highest-density intervals and posterior probabilities of direction follow the [reference project’s superplot convention](https://github.com/ahmed344/mito-counter/tree/22b9183b20571dbedb15bea8748eba9aafbac0d0/c3_patients).
 
-Sampling warnings trigger increased draws, tuning and target acceptance. An initial fit with systematic predictive tail misses also receives a confirmation run. The report’s chain diagnostics show R-hat, bulk and tail effective sample sizes, energy by chain, posterior densities, trace plots and rank histograms. Its model-fit figures compare observed and replicated distributions by group, then show predictive intervals for each person’s 10th, 50th and 90th percentiles. The PNG and PDF exports are under `figures/diagnostics/`.
+The typed fits also compare type 1 with type 2 in patients, controls, and the full cohort. A positive change means that the typical type 1 fiber is larger. The combined estimate averages the group log ratios at each posterior draw using the observed numbers of people in each group, then converts to percent change. The three-panel plots show the observed fibers alongside these model estimates. The report and `contrasts.csv` include the 95% highest-density interval, probability of direction, R-hat and both effective sample sizes for each new comparison.
+
+The within-person section figures pool each participant’s fibers in one striped violin or one swarm. Colored bands and points identify each section. Triangles mark section medians and circles mark participant medians. The key beneath each distribution gives the crop coordinates, observed counts, and medians. Sections A and B are ordered by the crop’s top-left slide coordinates, first by y and then by x. The model estimates the percent change in B relative to A for each observed pair. For the full cohort, the report and `section_contrasts.csv` give 36 estimates across both measurements and all three strata. P1 contributes an observed median in each comparison and has a single section.
+
+Sampling warnings trigger increased draws, tuning and target acceptance. An initial fit with systematic predictive tail misses also receives a confirmation run. The report’s chain diagnostics show R-hat, bulk and tail effective sample sizes, energy by chain, posterior densities, trace plots and rank histograms. Its model-fit figures compare observed and replicated distributions by group, then show predictive intervals for each person’s 10th, 50th and 90th percentiles.
+
+The report links full-size PNGs under `figures/super_violins/`, `figures/super_beeswarms/`, and `figures/diagnostics/`.
 
 ## Cohort Fast Myo color workflow
 

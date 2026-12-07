@@ -7,16 +7,17 @@ from matplotlib.ticker import FixedLocator, FuncFormatter, NullLocator
 import numpy as np
 from scipy.ndimage import gaussian_filter1d
 
-from .cohort import GROUPS, METRICS
+from .cohort import GROUPS, METRICS, TYPE_COMPARISONS, select_fibers
 
 
 def save_figure(fig, directory, name):
-    for ext in ("png", "pdf"):
-        path = directory / f"{name}.{ext}"
-        temp = path.with_suffix(".tmp")
-        fig.savefig(temp, format=ext, dpi=175)
-        temp.replace(path)
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / f"{name}.png"
+    temp = path.with_suffix(".tmp")
+    fig.savefig(temp, format="png", dpi=175)
+    temp.replace(path)
     plt.close(fig)
+    return path
 
 
 def annotation(row):
@@ -27,20 +28,20 @@ def annotation(row):
 
 def section_palette(a):
     palette = {}
-    for person, (_, color) in a.effective["specimens"].items():
+    for person, color in a.superplot_colors.items():
         ids = sorted(a.coverage.loc[a.coverage.person == person, "image_id"])
         rgb = np.asarray(to_rgb(color))
-        for i, ident in enumerate(ids):
-            light = 0 if len(ids) == 1 else np.linspace(-0.2, 0.26, len(ids))[i]
+        shades = [0] if len(ids) == 1 else np.linspace(-0.2, 0.26, len(ids))
+        for ident, light in zip(ids, shades):
             palette[ident] = rgb * (1 + light) if light < 0 else rgb * (1 - light) + light
     return palette
 
 
 def legend(ax, a, palette):
     ax.set_axis_off()
-    ax.text(0, 1.035, "People and section crops", fontsize=11, weight="bold", transform=ax.transAxes)
+    ax.text(0, 1.035, "People and sections", fontsize=11, weight="bold", transform=ax.transAxes)
     y = 0.99
-    for person, (_, color) in a.effective["specimens"].items():
+    for person, color in a.superplot_colors.items():
         ids = sorted(a.coverage.loc[a.coverage.person == person, "image_id"])
         ax.scatter(0.038, y, s=52, color=color, edgecolor="#333333", lw=0.8, transform=ax.transAxes)
         ax.text(0.13, y, person, va="center", weight="bold", fontsize=9, transform=ax.transAxes)
@@ -75,71 +76,144 @@ def swarm_positions(log_y, edges, width, rng):
     return offsets
 
 
-def draw_group(ax, sub, metric, x, style, a, palette, edges, seed):
-    ids = sorted(sub.image_id.unique(), key=lambda s: (list(a.effective["specimens"]).index(
-        sub.loc[sub.image_id == s, "person"].iloc[0]), s))
+def draw_violin(ax, sub, metric, x, ids, density, heights, a, palette):
+    total = density.sum(axis=0)
+    scale = 0.80 / total.max()
+    left = x - scale * total / 2
+    bounds = np.vstack([left, left + np.cumsum(scale * density, axis=0)])
+    for i, ident in enumerate(ids):
+        ax.fill_betweenx(heights, bounds[i], bounds[i + 1], color=palette[ident], lw=0)
+    for boundary in bounds:
+        ax.plot(boundary[total > 0], heights[total > 0], color="#464646", lw=0.45)
+
+    # Interpolate the same polygon edges the viewer sees on the log measurement axis.
+    log_heights = np.log(heights)
+    points = 72 / ax.figure.dpi
+    screen_edges = np.array([ax.transData.transform(np.column_stack((edge, heights))) * points
+                             for edge in bounds])
+    anchors = []
+
+    def add_anchor(median, first, last, fraction, marker, color, nested_color=None):
+        lo = np.interp(np.log(median), log_heights, bounds[first])
+        hi = np.interp(np.log(median), log_heights, bounds[last + 1])
+        center = lo + fraction * (hi - lo)
+        # A sloping edge can pass close above or below a median even in a wide horizontal slice.
+        xy = ax.transData.transform((center, median)) * points
+        sides = screen_edges[[first, last + 1]]
+        segments = np.diff(sides, axis=1)
+        delta = xy - sides[:, :-1]
+        t = np.clip((delta * segments).sum(axis=2) / (segments**2).sum(axis=2), 0, 1)
+        clearance = np.linalg.norm(delta - t[:, :, None] * segments, axis=2).min()
+        anchors.append((center, median, clearance, marker, color, nested_color))
+
+    index = {ident: i for i, ident in enumerate(ids)}
+    for person, fibers in sub.groupby("person", sort=False):
+        sections = fibers.groupby("image_id")[metric].median()
+        sections = sections.loc[[ident for ident in ids if ident in sections.index]]
+        first, last = index[sections.index[0]], index[sections.index[-1]]
+        single = len(sections) == 1
+        add_anchor(fibers[metric].median(), first, last, .5, "o", a.superplot_colors[person],
+                   palette[sections.index[0]] if single else None)
+        if not single:
+            # Give the person circle space between the outer section triangles.
+            for (ident, median), fraction in zip(sections.items(), np.linspace(.43, .57, len(sections))):
+                add_anchor(median, index[ident], index[ident], fraction, "^", palette[ident])
+
+    # Limit each symbol by its closest band edge and neighboring median in display space.
+    centers = ax.transData.transform([(m[0], m[1]) for m in anchors]) * points
+    distances = np.linalg.norm(centers[:, None] - centers, axis=-1)
+    np.fill_diagonal(distances, np.inf)
+    for anchor, nearest in zip(anchors, distances.min(axis=1)):
+        center, median, clearance, marker, color, nested_color = anchor
+        desired = 8.5 if marker == "o" else 6.3
+        # The lower corners of an upright triangle are farther from its center than a circle's rim.
+        radius_factor = .5 if marker == "o" else np.sqrt(.5)
+        diameter = max(1.0, min(desired, .96 * min(clearance, nearest / 2) / radius_factor))
+        outline = min(.7, diameter * .10)
+        ax.scatter(center, median, marker=marker, s=(diameter - outline)**2, color=color,
+                   edgecolor="#202a34", lw=outline, zorder=6)
+        if nested_color is not None:
+            ax.scatter(center, median, marker="^", s=(diameter * .51)**2, color=nested_color,
+                       edgecolor="white", lw=outline, zorder=7)
+
+
+def draw_group(ax, sub, metric, x, style, a, palette, edges, seed, *, section_order=None):
+    ids = section_order
+    if ids is None:
+        ids = sorted(sub.image_id.unique(), key=lambda s: (list(a.effective["specimens"]).index(
+            sub.loc[sub.image_id == s, "person"].iloc[0]), s))
     log_y = np.log(sub[metric].to_numpy())
     # A common bandwidth within the group preserves each section's count contribution.
     bandwidth = max(1.0, log_y.std() * len(log_y)**(-0.2) / np.diff(edges)[0])
     density = density_rows(sub, metric, edges, ids, bandwidth)
-    total = density.sum(axis=0)
-    half = 0.40 * total / total.max()
     heights = np.exp((edges[:-1] + edges[1:]) / 2)
     if style == "super_violin":
-        left = x - half
-        for ident, stripe in zip(ids, density):
-            right = left + 0.80 * stripe / total.max()
-            ax.fill_betweenx(heights, left, right, color=palette[ident], lw=0)
-            ax.plot(left[total > 0], heights[total > 0], color="#464646", lw=0.45)
-            left = right
-        ax.plot(left[total > 0], heights[total > 0], color="#464646", lw=0.45)
-    else:
-        rng = np.random.default_rng(seed)
-        offsets = swarm_positions(log_y, edges, half, rng)
-        # Mix section drawing order so the final section cannot cover the others.
-        order = rng.permutation(len(sub))
-        colors = np.array([palette[ident] for ident in sub.image_id])
-        ax.scatter(x + offsets[order], sub[metric].to_numpy()[order], s=2.1, c=colors[order],
-                   alpha=0.63, linewidths=0, rasterized=True)
+        draw_violin(ax, sub, metric, x, ids, density, heights, a, palette)
+        return len(sub)
+
+    total = density.sum(axis=0)
+    half = 0.40 * total / total.max()
+    rng = np.random.default_rng(seed)
+    offsets = swarm_positions(log_y, edges, half, rng)
+    # Mix section drawing order so the final section cannot cover the others.
+    order = rng.permutation(len(sub))
+    colors = np.array([palette[ident] for ident in sub.image_id])
+    ax.scatter(x + offsets[order], sub[metric].to_numpy()[order], s=2.1, c=colors[order],
+               alpha=0.63, linewidths=0, rasterized=True)
     people = [p for p in a.effective["specimens"] if p in set(sub.person)]
-    for person, shift in zip(people, np.linspace(-0.22, 0.22, len(people))):
+    shifts = [0] if len(people) == 1 else np.linspace(-0.22, 0.22, len(people))
+    for person, shift in zip(people, shifts):
         data = sub.loc[sub.person == person]
-        color = a.effective["specimens"][person][1]
-        for dx, (ident, med) in zip(np.linspace(-0.022, 0.022, data.image_id.nunique()),
-                                    data.groupby("image_id")[metric].median().items()):
-            ax.scatter(x + shift + 0.058 + dx, med, marker="^", s=40, color=palette[ident],
+        color = a.superplot_colors[person]
+        medians = data.groupby("image_id")[metric].median()
+        medians = medians.loc[[ident for ident in ids if ident in medians.index]]
+        offsets = (np.linspace(-.12, .12, len(medians)) if len(people) == 1 else
+                   .058 + np.linspace(-.022, .022, len(medians)))
+        for dx, (ident, med) in zip(offsets, medians.items()):
+            ax.scatter(x + shift + dx, med, marker="^", s=40, color=palette[ident],
                        edgecolor="#222222", lw=0.7, zorder=5)
         ax.scatter(x + shift, data[metric].median(), s=73, color=color, edgecolor="white", lw=2, zorder=6)
         ax.scatter(x + shift, data[metric].median(), s=73, facecolors="none", edgecolor="#202020", lw=0.9, zorder=7)
     return len(sub)
 
 
-def superplot(a, metric, mode, style, rows, directory, warnings):
+def superplot(a, metric, mode, style, rows, directory, warnings, *, compare_types=False):
     typed = mode == "typed"
-    strata = ["type_1", "type_2"] if typed else ["all"]
+    sub = select_fibers(a.fibers, mode)
+    if compare_types:
+        panels = [(key, title, sub if group is None else sub.loc[sub.group == group])
+                  for key, (group, title) in TYPE_COMPARISONS.items()]
+        category = "fiber_type"
+        ticks_by_value = {"type_1": "Type 1", "type_2": "Type 2"}
+        subtitle = "Type 1 versus type 2"
+    else:
+        panels = ([(s, s.replace("_", " ").capitalize(), sub.loc[sub.fiber_type == s]) for s in ("type_1", "type_2")]
+                  if typed else [("all", "Patient versus control", sub)])
+        category = "group"
+        ticks_by_value = {group: group for group in GROUPS}
+        subtitle = "Resolved fiber types" if typed else "All accepted fibers"
     palette = section_palette(a)
     name, unit = METRICS[metric]
-    fig = plt.figure(figsize=(13 if typed else 10, 7.7), facecolor="white")
-    grid = fig.add_gridspec(1, len(strata) + 1, width_ratios=[1] * len(strata) + [0.50],
+    fig = plt.figure(figsize=(7 + 3 * len(panels), 7.7), facecolor="white")
+    grid = fig.add_gridspec(1, len(panels) + 1, width_ratios=[1] * len(panels) + [0.50],
                             left=0.085, right=0.99, bottom=0.235, top=0.74, wspace=0.20)
     fig.text(0.055, 0.945, name, fontsize=22, weight="bold")
-    fig.text(0.055, 0.902, "Fast Myo   /   " + ("Resolved fiber types" if typed else "All accepted fibers") +
-             "   /   " + style.replace("_", " "), fontsize=12, color="#414952")
+    fig.text(0.055, 0.902, "Fast Myo   /   " + subtitle + "   /   " + style.replace("_", " "), fontsize=12, color="#414952")
     table = {row["contrast"]: row for row in rows}
-    sub = a.fibers.loc[a.fibers.fiber_type != "unresolved"] if typed else a.fibers
     min_log, max_log = np.log(sub[metric].agg(["min", "max"]))
     edges = np.linspace(min_log - 0.04, max_log + 0.04, 280)
-    emitted, plotted = [], 0
-    for panel, stratum in enumerate(strata):
+    emitted = []
+    for panel, (contrast, title, frame) in enumerate(panels):
         ax = fig.add_subplot(grid[0, panel])
-        frame = sub if not typed else sub.loc[sub.fiber_type == stratum]
-        ticks = []
-        for x, group in enumerate(GROUPS):
-            data = frame.loc[frame.group == group]
-            plotted += draw_group(ax, data, metric, x, style, a, palette, edges, 7023 + panel * 10 + x)
-            ticks.append(f"{group}\n{data.person.nunique()} people · {data.image_id.nunique()} sections\n{len(data):,} fibers")
         ax.set_yscale("log")
         ax.set_ylim(np.exp(edges[[0, -1]]))
+        ax.set_xlim(-0.54, 1.54)
+        ticks = []
+        plotted = 0
+        for x, (value, tick) in enumerate(ticks_by_value.items()):
+            data = frame.loc[frame[category] == value]
+            plotted += draw_group(ax, data, metric, x, style, a, palette, edges, 7023 + panel * 10 + x)
+            ticks.append(f"{tick}\n{data.person.nunique()} people · {data.image_id.nunique()} sections\n{len(data):,} fibers")
         ticks_y = [v * 10**k for k in range(-1, 6) for v in (1, 2, 5) if edges[0] <= np.log(v * 10**k) <= edges[-1]]
         ax.yaxis.set_major_locator(FixedLocator(ticks_y))
         ax.yaxis.set_major_formatter(FuncFormatter(lambda value, _: f"{value:,.0f}"))
@@ -154,24 +228,35 @@ def superplot(a, metric, mode, style, rows, directory, warnings):
         ax.set_axisbelow(True)
         ax.set_xticks([0, 1], ticks, fontsize=9, linespacing=1.5)
         ax.tick_params(axis="x", length=0, pad=7)
-        ax.set_xlim(-0.54, 1.54)
-        ax.set_title(stratum.replace("_", " ").capitalize() if typed else "Patient versus control",
-                     y=1.157, fontsize=12, weight="bold", pad=0)
+        ax.set_title(title, y=1.157, fontsize=12, weight="bold", pad=0)
         ax.plot([0, 0, 1, 1], [1.01, 1.035, 1.035, 1.01], transform=ax.get_xaxis_transform(),
                 clip_on=False, color="#263442", lw=1.1)
-        label = annotation(table[stratum])
+        label = annotation(table[contrast])
         ax.text(0.5, 1.054, label, ha="center", transform=ax.transAxes, fontsize=9.5)
-        emitted.append((stratum, label))
+        emitted.append((contrast, label, plotted))
     legend(fig.add_subplot(grid[0, -1]), a, palette)
-    if typed:
+    if compare_types:
+        people = a.people_per_group
+        fig.text(0.055, 0.116, f"All participants   ·   Distributions show observed fibers. The model weights the group "
+                 f"log ratios by {people['Patient']} patients and {people['Control']} controls.", fontsize=10)
+    elif typed:
         label = annotation(table["interaction"])
         fig.text(0.055, 0.116, "Group-by-type interaction    " + label, fontsize=10, weight="bold")
-        emitted.append(("interaction", label))
-    fig.text(0.055, 0.077, "Circles show person medians. Triangles show section medians. Each group uses its own maximum plot width.", fontsize=9)
-    fig.text(0.055, 0.046, "Brackets show patient/control change, 95% HDI, and probability of direction (pd).  * 95% HDI excludes zero.", fontsize=9)
+        emitted.append(("interaction", label, len(sub)))
+    marker_note = "Circles show person medians. Triangles show section medians."
+    if style == "super_violin":
+        marker_note += " A triangle inside a circle marks a person with one section."
+    else:
+        marker_note += " Each group uses its own maximum plot width."
+    fig.text(0.055, 0.077, marker_note, fontsize=9)
+    change = "percent change for type 1 relative to type 2" if compare_types else "patient/control change"
+    fig.text(0.055, 0.046, f"Brackets show {change}, 95% HDI, and probability of direction (pd).  * 95% HDI excludes zero.", fontsize=9)
     if warnings:
         fig.text(0.055, 0.016, "Model check · " + ", ".join(warnings), fontsize=8.5, color="#8f3825")
-    base = f"{metric}_{mode}_{style}"
-    save_figure(fig, directory, base)
-    return [dict(metric=metric, mode=mode, style=style, contrast=k, annotation=v, fibers=plotted,
-                 png=f"figures/{base}.png", pdf=f"figures/{base}.pdf") for k, v in emitted]
+    comparison = "type_1_vs_type_2" if compare_types else "patient_control"
+    base = f"{metric}_{comparison if compare_types else mode}_{style}"
+    path = save_figure(fig, directory / f"{style}s", base)
+    unique_fibers = len(sub) if compare_types else sum(count for key, _, count in emitted if key != "interaction")
+    return [dict(metric=metric, mode=mode, style=style, contrast=key, annotation=label, fibers=unique_fibers,
+                 png=path.relative_to(directory.parent).as_posix(), comparison=comparison, panel_fibers=count)
+            for key, label, count in emitted]

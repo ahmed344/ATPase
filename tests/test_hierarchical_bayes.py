@@ -42,6 +42,35 @@ class FiberHierarchyTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_frames(self.fibers.iloc[:-1], self.sections, self.specimens)
 
+    def test_png_only_layout_upgrades_existing_figures(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        import matplotlib.pyplot as plt
+        from hierarchical_bayes.figures import save_figure
+        from hierarchical_bayes.report import remove_legacy_exports
+
+        with TemporaryDirectory() as tmp:
+            figures = Path(tmp) / "figures"
+            superplots = []
+            legacy = []
+            for style in ("super_violin", "super_beeswarm"):
+                png = save_figure(plt.figure(), figures / f"{style}s", f"area_um2_all_{style}")
+                superplots.append(png.relative_to(tmp).as_posix())
+                old_png = figures / png.name
+                legacy.extend([old_png, old_png.with_suffix(".pdf")])
+            diagnostic = save_figure(plt.figure(), figures / "diagnostics", "overview")
+            legacy.append(diagnostic.with_suffix(".pdf"))
+            self.assertEqual(list(figures.rglob("*.pdf")), [])
+            unrelated = figures / "notes.pdf"
+            for path in [*legacy, unrelated]:
+                path.touch()
+            for _ in range(2):
+                remove_legacy_exports(figures, superplots, [diagnostic])
+            self.assertFalse(any(path.exists() for path in legacy))
+            self.assertTrue(all((Path(tmp) / path).is_file() for path in superplots))
+            self.assertTrue(diagnostic.is_file() and unrelated.is_file())
+
     def test_grouped_loglikelihood_matches_every_fiber(self):
         # Compare likelihood ratios so all scale-independent normalizing constants cancel.
         frame, _ = validate_frames(self.fibers, self.sections, self.specimens)
@@ -84,6 +113,185 @@ class FiberHierarchyTests(unittest.TestCase):
             self.assertAlmostEqual(actual[key].item(), expected)
         self.assertAlmostEqual(effect_draws(c, "all")["all"].item(), 100)
 
+    def test_type_contrasts_weight_people_and_preserve_joint_draws(self):
+        import xarray as xr
+        from hierarchical_bayes.cohort import Analysis
+        from hierarchical_bayes.report import type_effect_draws
+
+        # Specify ratios of type 1 to type 2 directly, with different and equal effects across groups.
+        control = np.array([[.5, 1, 2], [1.5, .8, 1]])
+        patient = np.array([[1.5, 2, 1], [.5, .8, 1]])
+        terms = np.stack([-np.log(control), np.log(control / patient)], axis=-1)
+        post = xr.Dataset({"coefficient": (("chain", "draw", "term"), terms)},
+                          coords={"term": ["type", "interaction"]})
+        people = pd.DataFrame({"person": ["P1", "P2", "P3", "P4", "C1", "C2", "C3"],
+                               "group": ["Patient"] * 4 + ["Control"] * 3})
+        repeated = pd.concat([people, people.iloc[[0] * 40 + [4] * 3]])
+        for inventory in (people, repeated):
+            analysis = Analysis({}, pd.DataFrame(), inventory, None, {}, {})
+            actual = type_effect_draws(post, analysis.people_per_group)
+            for key, ratio in [("patients", patient), ("controls", control),
+                               ("all", patient ** (4 / 7) * control ** (3 / 7))]:
+                np.testing.assert_allclose(actual["type_1_vs_type_2_" + key], 100 * (ratio - 1), atol=1e-12)
+
+    def test_section_contrasts_follow_slide_order_and_joint_type_slopes(self):
+        import arviz as az
+        import xarray as xr
+        from hierarchical_bayes.cohort import Analysis
+        from hierarchical_bayes.contrasts import SUMMARY_FIELDS, section_comparisons
+
+        # A is topmost despite its larger x. P1 has the same crop coordinates as C1/B.
+        ids = ["C1__900_9", "C1__80_40", "P1__80_40"]
+        fibers = self.fibers.replace({"image_id": dict(zip(self.sections.image_id, ids))})
+        sections = self.sections.assign(image_id=ids, crop=["900_9.ome.tiff", "80_40.ome.tiff", "80_40.ome.tiff"])
+        frame, coverage = validate_frames(fibers, sections, self.specimens)
+        a = Analysis(self.cfg, frame, coverage, None, {"specimens": self.specimens}, {})
+        rng = np.random.default_rng(413)
+        center = rng.normal(.16, .08, (4, 100))
+        slope = center * 2 + rng.normal(.20, .04, (4, 100))
+        for mode in ("all", "typed"):
+            design = prepare(frame, "area_um2", mode, self.cfg["priors"])
+            names = design.coefficient_names
+            draws = rng.normal(size=(*center.shape, len(names)))
+            for family, diff in [("section", center), ("section_type", slope)]:
+                if f"{family}/{ids[0]}" in names:
+                    draws[..., names.index(f"{family}/{ids[1]}")] = draws[..., names.index(f"{family}/{ids[0]}")] + diff
+            post = xr.Dataset({"coefficient": (("chain", "draw", "term"), draws[..., ::-1])},
+                              coords={"term": names[::-1]})
+            result = section_comparisons(a, post, "area_um2", mode, design)
+            for row in result.itertuples():
+                sub = frame if row.stratum == "all" else frame.loc[frame.fiber_type == row.stratum]
+                for label in (("a", "b") if row.person == "C1" else ("a",)):
+                    obs = sub.loc[sub.image_id == getattr(row, f"section_{label}"), "area_um2"]
+                    self.assertEqual(len(obs), getattr(row, f"n_{label}"))
+                    self.assertEqual(obs.median(), getattr(row, f"observed_median_{label}"))
+                if row.person == "P1":
+                    self.assertEqual(row.status, "One section available.")
+                    self.assertEqual(row.section_a, ids[2])
+                    for field in ("section_b", "n_b", "x_b_px", "y_b_px", "observed_median_b", *SUMMARY_FIELDS):
+                        self.assertTrue(pd.isna(getattr(row, field)), field)
+                    continue
+                self.assertEqual((row.section_a, row.section_b, row.x_a_px, row.y_a_px), (*ids[:2], 900, 9))
+                log_ratio = {"all": center, "type_1": center - slope / 2, "type_2": center + slope / 2}[row.stratum]
+                pct = 100 * np.expm1(log_ratio)
+                np.testing.assert_allclose([row.change_pct, row.hdi_low_pct, row.hdi_high_pct],
+                                           [np.median(pct), *az.hdi(pct.ravel(), hdi_prob=.95)])
+                p = (pct > 0).mean()
+                self.assertAlmostEqual(row.direction_probability_pct, 100 * max(p, 1 - p))
+                reference = az.summary(az.from_dict(posterior={"delta": pct}), kind="diagnostics", round_to="none")
+                np.testing.assert_allclose([row.r_hat, row.ess_bulk, row.ess_tail],
+                                           reference.loc["delta", ["r_hat", "ess_bulk", "ess_tail"]])
+
+    def test_pooled_section_plots_match_crop_colors_measurements_and_medians(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        import matplotlib.pyplot as plt
+        from matplotlib.collections import PathCollection, PolyCollection
+        from matplotlib.markers import MarkerStyle
+        import xarray as xr
+        from hierarchical_bayes.cohort import Analysis
+        from hierarchical_bayes.contrasts import section_comparisons
+        from hierarchical_bayes.figures import section_palette
+        from hierarchical_bayes.section_plots import section_superplot
+
+        # Equal y uses numeric x as the tie-breaker. One resolved stratum is empty in B.
+        ids = ["C1__9_30", "C1__100_30", "P1__12_30"]
+        fibers = self.fibers.replace({"image_id": dict(zip(self.sections.image_id, ids))})
+        fibers.loc[(fibers.image_id == ids[1]) & (fibers.fiber_type == "type_2"), "fiber_type"] = "unresolved"
+        sections = self.sections.assign(image_id=ids, crop=["9_30.ome.tiff", "100_30.ome.tiff", "12_30.ome.tiff"])
+        fibers, coverage = validate_frames(fibers, sections, self.specimens)
+        design = prepare(fibers, "area_um2", "typed", self.cfg["priors"])
+        draws = np.random.default_rng(718).normal(size=(2, 50, len(design.coefficient_names)))
+        post = xr.Dataset({"coefficient": (("chain", "draw", "term"), draws)}, coords={"term": design.coefficient_names})
+        with TemporaryDirectory() as tmp:
+            a = Analysis(self.cfg, fibers, coverage, Path(tmp), {"specimens": self.specimens},
+                         {p: color for p, (_, color) in self.specimens.items()})
+            palette = section_palette(a)
+            triangle = MarkerStyle("^")
+            triangle_path = triangle.get_path().transformed(triangle.get_transform())
+            rows = section_comparisons(a, post, "area_um2", "typed", design)
+            for stratum, subset in rows.groupby("stratum"):
+                c1 = subset.loc[subset.person == "C1"].iloc[0]
+                self.assertEqual((c1.section_a, c1.section_b), tuple(ids[:2]))
+                if stratum == "type_2":
+                    self.assertEqual(c1.n_b, 0)
+                    self.assertTrue(pd.isna(c1.observed_median_b) and pd.isna(c1.change_pct))
+                for style in ("super_violin", "super_beeswarm"):
+                    with patch("hierarchical_bayes.section_plots.save_figure", return_value=a.output / "plot.png") as save:
+                        records = section_superplot(a, "area_um2", stratum, style, subset, a.output / "figures")
+                    fig = save.call_args.args[0]
+                    self.addCleanup(plt.close, fig)
+                    fig.canvas.draw()
+                    self.assertEqual(len(fig.axes), 2)
+                    np.testing.assert_equal(fig.axes[0].get_ylim(), fig.axes[1].get_ylim())
+                    for ax, record, row in zip(fig.axes, records, subset.itertuples(), strict=True):
+                        self.assertIn(row.person, [t.get_text() for t in ax.texts])
+                        labels = ax.get_xticklabels()
+                        self.assertEqual(len(labels), 1 if row.person == "P1" else 2)
+                        observed = {}
+                        for label, tick in zip(("a", "b"), labels):
+                            ident = getattr(row, f"section_{label}")
+                            obs = fibers.loc[(fibers.image_id == ident) & (fibers.fiber_type == stratum), "area_um2"]
+                            x, y = ident.split("__")[1].split("_")
+                            self.assertIn(f"{label.upper()}   ({x}, {y})", tick.get_text())
+                            self.assertIn(f"n = {len(obs)}", tick.get_text())
+                            swatch, = [line for line in ax.lines if line.get_label() == ident]
+                            np.testing.assert_allclose(swatch.get_color(), palette[ident])
+                            self.assertAlmostEqual(swatch.get_xdata().mean(), tick.get_position()[0])
+                            if len(obs):
+                                observed[ident] = obs
+                                self.assertIn(f"Median {obs.median():,.1f}", tick.get_text())
+                        count = sum(map(len, observed.values()))
+                        self.assertEqual(record["panel_fibers"], count)
+                        markers = [c for c in ax.collections if isinstance(c, PathCollection)
+                                   and c.get_zorder() >= 5 and c.get_facecolors().size]
+                        triangles = [c for c in markers if np.array_equal(c.get_paths()[0].vertices, triangle_path.vertices)]
+                        person_marker, = [c for c in markers if c not in triangles]
+                        self.assertAlmostEqual(person_marker.get_offsets()[0, 0], 0.)
+                        self.assertEqual(person_marker.get_offsets()[0, 1], pd.concat(observed.values()).median())
+                        for symbol, (ident, obs) in zip(triangles, observed.items(), strict=True):
+                            self.assertEqual(symbol.get_offsets()[0, 1], obs.median())
+                            np.testing.assert_allclose(symbol.get_facecolors()[0, :3], palette[ident])
+                        if style == "super_violin":
+                            bands = [c for c in ax.collections if isinstance(c, PolyCollection)]
+                            for band, symbol, ident in zip(bands, triangles, observed, strict=True):
+                                np.testing.assert_allclose(band.get_facecolor()[0, :3], palette[ident])
+                                xy = ax.transData.transform(symbol.get_offsets()[0])
+                                self.assertTrue(band.get_paths()[0].transformed(ax.transData).contains_point(xy))
+                            boundaries = [line.get_xdata() for line in ax.lines if line.get_label() not in ids]
+                            self.assertEqual(len(boundaries), len(bands) + 1)
+                            np.testing.assert_allclose(boundaries[0], -boundaries[-1], atol=1e-14)
+                        else:
+                            swarm, = [c for c in ax.collections if c.get_zorder() < 5]
+                            self.assertEqual(len(swarm.get_offsets()), count)
+                            self.assertLessEqual(np.abs(swarm.get_offsets()[:, 0]).max(), .40)
+                            for ident, obs in observed.items():
+                                match = np.isclose(swarm.get_facecolors()[:, :3], palette[ident]).all(axis=1)
+                                np.testing.assert_array_equal(np.sort(swarm.get_offsets()[match, 1]), np.sort(obs))
+                        if row.status != "Estimated":
+                            self.assertIn(row.status, [t.get_text() for t in ax.texts])
+
+    def test_type_superplots_show_resolved_counts_and_annotations(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from hierarchical_bayes.cohort import Analysis, TYPE_COMPARISONS
+        from hierarchical_bayes.figures import annotation, superplot
+
+        fibers, coverage = validate_frames(self.fibers, self.sections, self.specimens)
+        rows = [dict(contrast=key, change_pct=i, hdi_low_pct=-2, hdi_high_pct=4,
+                     direction_probability_pct=75, supported=False) for i, key in enumerate(TYPE_COMPARISONS)]
+        with TemporaryDirectory() as tmp:
+            a = Analysis(self.cfg, fibers, coverage, Path(tmp), {"specimens": self.specimens},
+                         {p: color for p, (_, color) in self.specimens.items()})
+            for style in ("super_violin", "super_beeswarm"):
+                manifest = superplot(a, "area_um2", "typed", style, rows, a.output / "figures", [], compare_types=True)
+                self.assertEqual({r["contrast"]: r["panel_fibers"] for r in manifest},
+                                 {"type_1_vs_type_2_patients": 4, "type_1_vs_type_2_controls": 8, "type_1_vs_type_2_all": 12})
+                self.assertEqual({r["contrast"]: r["annotation"] for r in manifest},
+                                 {r["contrast"]: annotation(r) for r in rows})
+                self.assertTrue(all(r["fibers"] == 12 and (a.output / r["png"]).is_file() for r in manifest))
+
     def test_retry_criteria_and_schedule(self):
         from hierarchical_bayes.report import tail_mismatch
         values = dict(divergences=0, depth_hits=0, max_rhat=1.002, min_bulk_ess=2000,
@@ -111,6 +319,41 @@ class FiberHierarchyTests(unittest.TestCase):
         _, separated = ranked_shares(np.stack([values, values + 100]), bins=10)
         np.testing.assert_array_equal(separated[0], [2]*5 + [0]*5)
         np.testing.assert_array_equal(separated[1], [0]*5 + [2]*5)
+
+    def test_violin_medians_follow_the_drawn_bands(self):
+        from types import SimpleNamespace
+        import matplotlib.pyplot as plt
+        from matplotlib.collections import PathCollection
+        from matplotlib.transforms import Affine2D
+        from hierarchical_bayes.figures import draw_violin
+
+        # Two sections share one person. A narrow, single-section band belongs to the other.
+        ids = ["first", "second", "single"]
+        fibers = pd.DataFrame({"person": ["A", "A", "A", "A", "B", "B"],
+                               "image_id": ["first", "first", "second", "second", "single", "single"],
+                               "area": [40, 60, 110, 150, 100, 160]})
+        heights = np.array([10, 100, 1000])
+        density = np.array([[8, 3, 1], [1, 7, 9], [.2, .4, .6]])
+        config = SimpleNamespace(superplot_colors={"A": "blue", "B": "orange"})
+        fig, ax = plt.subplots()
+        self.addCleanup(plt.close, fig)
+        ax.set(xlim=(-.5, .5), ylim=(10, 1000), yscale="log")
+        draw_violin(ax, fibers, "area", 0, ids, density, heights, config,
+                    dict(zip(ids, ["navy", "skyblue", "orange"])))
+        fig.canvas.draw()
+        bands = [c.get_paths()[0].transformed(ax.transData) for c in ax.collections[:len(ids)]]
+        symbols = [c for c in ax.collections if isinstance(c, PathCollection)]
+        expected = [(85, [0, 1]), (50, [0]), (130, [1]), (130, [2]), (130, [2])]
+        for artist, (median, stripe_ids) in zip(symbols, expected, strict=True):
+            point = artist.get_offsets()[0]
+            self.assertEqual(point[1], median)
+            center = ax.transData.transform(point)
+            self.assertTrue(any(bands[i].contains_point(center) for i in stripe_ids))
+            glyph = artist.get_paths()[0].transformed(Affine2D(artist.get_transforms()[0]))
+            outline = glyph.to_polygons()[0] + center
+            self.assertTrue(np.any([bands[i].contains_points(outline) for i in stripe_ids], axis=0).all())
+        np.testing.assert_allclose(symbols[-1].get_offsets(), symbols[-2].get_offsets())
+        self.assertLess(symbols[-1].get_sizes()[0], symbols[-2].get_sizes()[0])
 
     def test_predictive_curves_share_the_quantile_simulations(self):
         from types import SimpleNamespace

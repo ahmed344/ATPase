@@ -25,6 +25,15 @@ specimens:  # Assign each specimen a cohort and a plot color in figure display o
   P3: [Patient, "#db712c"]  # Group label and hex color used for P3 in cohort summaries and plots.
   P10: [Patient, "#ab461b"]  # Group label and hex color used for P10 in cohort summaries and plots.
 
+superplot_colors:  # Base hue per person for the Bayesian superplots. Section crops use shades of this hue.
+  C1: "#3369AA"  # Blue
+  C2: "#18885D"  # Green
+  C3: "#8053A8"  # Violet
+  P1: "#D88315"  # Orange
+  P2: "#C33F76"  # Rose
+  P3: "#22A9C0"  # Cyan
+  P10: "#828924"  # Olive
+
 cropping:  # Detect whole tissue sections on slides and write each section as a pyramid.
   level: 5  # Slide pyramid level used for tissue detection (0 is full resolution, -1 is the coarsest).
   min_area_ratio: 0.01  # Keep a connected tissue region if it covers at least this fraction of the slide image.

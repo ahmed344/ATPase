@@ -1,7 +1,11 @@
 # Study paths, specimen assignments, palettes and machine budgets come from this file.
 study_config: ../config.yaml
 input: native  # Published cohort key in the study configuration.
-output: main/Fast_Myo_hierarchical_bayes  # Relative to the study results root.
+output: main/Fast_Myo_hierarchical_bayes  # Full-cohort directory under the study results root. Subsets use sibling directories.
+
+participants:  # Include all sections and eligible fibers from these people in the Bayesian comparison.
+  patients: [P1, P2, P3, P10]
+  controls: [C1, C2]
 
 # Independent Normal coefficients and half-Normal standard deviations on the natural-log scale.
 # The intercept is centered on the pooled log median for each metric and analysis.

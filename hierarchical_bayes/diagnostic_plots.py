@@ -70,7 +70,7 @@ def overview(details, energies, limits, directory):
                            [("o","#24778a","Bulk"), ("s","#a46a27","Tail")]],
                    loc="upper center", bbox_to_anchor=(.5,-.15), ncol=2, frameon=False, fontsize=8)
     axes[2].set_xlabel("One point per chain", fontsize=9)
-    save_figure(fig, directory, "overview")
+    return save_figure(fig, directory, "overview")
 
 
 def ranked_shares(values, bins=20):
@@ -123,7 +123,7 @@ def posterior_forest(post, metric, mode, stats, limits, directory):
         ax.set_axisbelow(True)
         clean(ax)
     fig.text(.035, .18/height, "Estimates use the model’s natural-log scale. Effective sample sizes are shown for the bulk (circle) and tails (square).", fontsize=9)
-    save_figure(fig, directory, f"{metric}_{mode}_forest")
+    return save_figure(fig, directory, f"{metric}_{mode}_forest")
 
 
 def chains(idata, metric, mode, fit, stats, directory):
@@ -188,7 +188,7 @@ def chains(idata, metric, mode, fit, stats, directory):
         fig.text(.024, pos.y0+pos.height*.40, unit, fontsize=8)
         fig.text(.024, pos.y0+pos.height*.14, f"R-hat  {stats.loc[key,'r_hat']:.5f}", fontsize=8)
     fig.text(.03, .15/fig.get_figheight(), "Each trace strip uses the same vertical scale within a row. A rank height of 1 is the expected share for a well-mixed chain.", fontsize=9)
-    save_figure(fig, directory, f"{metric}_{mode}_chains")
+    return save_figure(fig, directory, f"{metric}_{mode}_chains")
 
 
 def predictive_distributions(histograms, edges, metric, mode, directory):
@@ -224,7 +224,7 @@ def predictive_distributions(histograms, edges, metric, mode, directory):
     # All panels share the y-axis. Compute the upper limit after seeing every group and type.
     axes[0, 0].set_ylim(0, tallest * 1.05)
     fig.text(.045, .18/fig.get_figheight(), "Solid line = observed. Dashed line = predictive median. Shading = pointwise 95% predictive interval. Bins have equal log width.", fontsize=9)
-    save_figure(fig, directory, f"{metric}_{mode}_distributions")
+    return save_figure(fig, directory, f"{metric}_{mode}_distributions")
 
 
 def predictive_quantiles(checks, metric, mode, people, directory):
@@ -252,4 +252,4 @@ def predictive_quantiles(checks, metric, mode, people, directory):
     axes[0].set_ylim(len(rows)-.5,-.5)
     fig.supxlabel("Predicted percentile relative to the observed percentile (%)",y=.43/h,fontsize=10)
     fig.text(.045,.15/h,"Bars span the central 95% predictive interval. Zero marks the observation. Circles indicate coverage. Diamonds mark misses.",fontsize=9)
-    save_figure(fig, directory, f"{metric}_{mode}_quantiles")
+    return save_figure(fig, directory, f"{metric}_{mode}_quantiles")

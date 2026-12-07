@@ -14,6 +14,11 @@ DEFAULT = Path(__file__).with_name("config.yaml")
 METRICS = {"area_um2": ("Cross-sectional area", "µm²"), "min_feret_um": ("Minimum Feret diameter", "µm")}
 TYPES = ("type_1", "type_2", "unresolved")
 GROUPS = ("Control", "Patient")
+TYPE_COMPARISONS = {
+    "type_1_vs_type_2_patients": ("Patient", "Patients"),
+    "type_1_vs_type_2_controls": ("Control", "Controls"),
+    "type_1_vs_type_2_all": (None, "All participants"),
+}
 MODES = ("all", "typed")
 FITS = tuple((metric, mode) for metric in METRICS for mode in MODES)
 
@@ -25,6 +30,11 @@ class Analysis:
     coverage: pd.DataFrame
     output: Path
     effective: dict
+    superplot_colors: dict[str, str]
+
+    @property
+    def people_per_group(self):
+        return self.coverage.groupby("group").person.nunique()
 
 
 def validate_frames(fibers, sections, specimens):
@@ -61,6 +71,31 @@ def validate_frames(fibers, sections, specimens):
     return fibers, coverage.reset_index()
 
 
+def selected_specimens(cfg, specimens):
+    """Resolve the comparison roster in the study's display order."""
+    if "participants" not in cfg:
+        return specimens
+    participants = cfg["participants"]
+    groups = {"patients": "Patient", "controls": "Control"}
+    if not isinstance(participants, dict) or participants.keys() != groups.keys():
+        raise ValueError("participants must contain both patients and controls lists")
+    selected = set()
+    for key, group in groups.items():
+        people = participants[key]
+        if not isinstance(people, list) or not all(isinstance(p, str) for p in people):
+            raise ValueError(f"participants.{key} must be a list of specimen IDs")
+        for person in people:
+            if person in selected:
+                raise ValueError(f"Duplicate participant: {person}")
+            if person not in specimens:
+                raise ValueError(f"Unknown participant: {person}")
+            assigned_group = specimens[person][0]
+            if assigned_group != group:
+                raise ValueError(f"{person} is assigned to {assigned_group} in the study and appears in participants.{key}")
+            selected.add(person)
+    return {person: entry for person, entry in specimens.items() if person in selected}
+
+
 def read_analysis(filename=DEFAULT):
     filename = Path(filename).resolve()
     cfg = yaml.safe_load(filename.read_text())
@@ -74,19 +109,36 @@ def read_analysis(filename=DEFAULT):
     completed = json.loads(files[2].read_text())
     if len(fibers) != completed["accepted"] or len(sections) != completed["sections"]:
         raise ValueError("Input tables disagree with the published completion record")
-    specimens = study.values["specimens"]
-    fibers, coverage = validate_frames(fibers, sections, specimens)
+    registry = study.values["specimens"]
+    fibers, coverage = validate_frames(fibers, sections, registry)
+    specimens = selected_specimens(cfg, registry)
+    if specimens.keys() != registry.keys():
+        fibers = fibers.loc[fibers.person.isin(specimens)].reset_index(drop=True)
+        coverage = coverage.loc[coverage.person.isin(specimens)].reset_index(drop=True)
+        grouped_ids = sorted((group, person) for person, (group, _) in specimens.items())
+        digest = hashlib.sha256(json.dumps(grouped_ids).encode()).hexdigest()[:12]
+        output = output.with_name(f"{output.name}_subset_{digest}")
+    missing = specimens.keys() - set(coverage.person)
+    if missing:
+        raise ValueError(f"No accepted fibers for selected participants: {', '.join(sorted(missing))}")
     for mode in MODES:
         subset = select_fibers(fibers, mode)
         strata = ["group", "fiber_type"] if mode == "typed" else ["group"]
         counts = subset.groupby(strata).person.nunique()
         if len(counts) != (4 if mode == "typed" else 2) or (counts < 2).any():
-            raise ValueError(f"{mode} requires at least two people per comparison group")
-    effective = dict(analysis=cfg, specimens=specimens, native=str(source), output=str(output),
+            raise ValueError(f"{mode} requires at least two contributing people per group"
+                             + (" within each resolved fiber type" if mode == "typed" else ""))
+    # The specimen mapping already records exactly who entered the fit and their groups.
+    # Using it for run identity also matches full-cohort records saved before list selection.
+    fit_config = {key: value for key, value in cfg.items() if key != "participants"}
+    effective = dict(analysis=fit_config, specimens=specimens, native=str(source), output=str(output),
                      study_config=str(study.filename), cpu_limit=study.values["runtime"]["cpu_limit"],
                      memory_gb=study.values["runtime"]["memory_gb"],
                      sha256={p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in files})
-    return Analysis(cfg, fibers, coverage, output, effective)
+    # Keep display colors independent of the settings bound to the saved posterior.
+    overrides = study.values.get("superplot_colors", {})
+    superplot_colors = {person: overrides.get(person, color) for person, (_, color) in specimens.items()}
+    return Analysis(cfg, fibers, coverage, output, effective, superplot_colors)
 
 
 def validate_settings(cfg):

@@ -9,13 +9,17 @@ def main():
     # Set before numerical libraries are imported, including in spawned workers.
     for name in ("OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "OMP_NUM_THREADS", "NUMBA_NUM_THREADS"):
         os.environ[name] = "1"
-    from .cohort import DEFAULT, read_analysis
+    from .cohort import DEFAULT, GROUPS, read_analysis
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=["validate", "run", "plot"])
     parser.add_argument("--config", type=Path, default=DEFAULT)
     args = parser.parse_args()
     analysis = read_analysis(args.config)
+    for group in GROUPS:
+        people = [person for person, (assigned, _) in analysis.effective["specimens"].items() if assigned == group]
+        print(f"{group}s ({len(people)}): {', '.join(people)}")
+    print(f"Results directory: {analysis.output}")
     print(analysis.coverage.groupby("group")[["type_1", "type_2", "unresolved", "all"]].sum(), flush=True)
     if args.command == "validate":
         return
