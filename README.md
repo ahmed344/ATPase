@@ -12,8 +12,22 @@ The ASCC3 workflow measures individual muscle fiber profiles in calibrated Fast 
 | `python color_fast_myo.py` | Produces the cohort color report using the reviewed baseline, C1 pilot decisions, and cohort color review. |
 | `python native_myo_cohort.py prepare-cohort` | Prepares native masks with the frozen search selection. |
 | `python native_myo_cohort.py finish-cohort` | Publishes native masks, morphology, fiber types and the cohort report after the pending visual decisions have been recorded. |
+| `python -m experiments.cellpose_sam` | Replays the C1 development search and applies the frozen Cellpose-SAM and watershed comparisons to Fast Myo and H&E, using the mounted study's blinded references. |
+| `python analyze_cellpose_sam.py` | Runs the frozen Cellpose model on both stains and publishes automatic section masks, morphology, full previews and person-level summaries. Resumes compatible section checkpoints. |
 
 The default study root is `data/ASCC3_patients/`. Within it, `results/main/` contains the baseline, reviewed segmentation, typing, color, color review, and native cohort. The two C1 pilots and native parameter search are in `results/experiments/`. Each published analysis has a `report.html`. To upgrade an older study tree, run `python -m atpase.migrate_results`. The migration checks for conflicting destinations before renaming directories and can be rerun after interruption.
+
+The paired segmentation report is at `results/main/Cellpose_SAM/report.html` under the study root. Use `python -m experiments.cellpose_sam report` to rebuild it from section checkpoints. Run `python -m experiments.cellpose_sam verify` to check the masks against the source crops, recompute the measurements and replay the historical C1 scores. Cellpose inference requires CUDA and the pinned dependency in the dev-container requirements.
+
+C1 trials, timing, raw review fields and the locked native-coordinate annotations are under `results/experiments/Cellpose_SAM/`. For a fresh replay, choose new `paths.main.cellpose` and `paths.experiments.cellpose_pilot` directories in a copy of the root configuration. Run `python -m experiments.cellpose_sam --config replay.yaml --references data/ASCC3_patients/results/experiments/Cellpose_SAM` to reuse the original blinded marks. The `prepare` and `lock` actions also support creating a new raw-stain review.
+
+### Cellpose-SAM automatic morphology and visual review
+
+Open `results/main/Cellpose_SAM_analysis/report.html` under the mounted study. The primary table for statistical testing is `fibers.csv`. A row is identified by stain, image ID and native mask label. Centroids use level-0 crop pixels. Area is in µm² and minimum Feret diameter is in µm. Each group summary gives one vote to the median measurement of each person within the stain.
+
+The command checks the configured stain-specific parameters against the pilot's `cellpose/frozen.json` files and checks the model checksum and CUDA environment. To start fresh, set `paths.main.cellpose_analysis` to an empty destination in the active configuration. The `infer`, `previews` and `publish` actions run individual stages. Each section's `panels/overview_full.jpg` uses the v2 display grid. The eligibility step measures the largest connected component of each stitched candidate. The accepted and excluded OME-TIFF masks preserve the native labels. Match excluded labels to `exclusions.csv` for their eligibility reasons.
+
+Each section's `panels/review_targets.csv` identifies candidates by label, geometry and field or size rank. The mounted review records in `reviewed/inputs/<stain>/<image_id>.json` bind the decisions to the automatic mask and panel checksums. They include one note per field, notes for both size galleries, explicit exclusions by label, and the decision for the other inspected labels. Run `python analyze_cellpose_sam.py review` to apply them. The secondary masks, measurements, decisions and report are under `reviewed/`. The `verify` action remeasures the automatic and published reviewed masks, checks the full previews and report links, compares the automatic cohort with the historical run and checks the archived primary file hashes.
 
 ## Configure and test
 

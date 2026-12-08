@@ -155,7 +155,8 @@ def prepare_guided(root,crop,info,out):
     review_regions(root,rgb,mask,candidates,ratio,folder)
     dev = [*info['review_windows_xy_size'],
            json.loads((study_path("pilot", root)/'reference.json').read_text())['baseline_unresolved_window']]
-    field_panels(rgb,old,mask,ratio,[(f'D{i}',*win) for i,win in enumerate(dev,1)],folder)
+    field_panels(rgb,old,mask,ratio,[(f'D{i}',*win) for i,win in enumerate(dev,1)],folder,
+                 f"Reviewed level {info['level']}")
 
 
 def field_panels(rgb, old, mask, ratio, windows, destination, reviewed_name):

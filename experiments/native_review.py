@@ -122,10 +122,11 @@ def development_contours(out,board,*,sampled=False):
     return existing
 
 
-def score_outlines(mask,polygons):
-    counts=np.zeros(int(mask.max())+1,np.int64)
-    for y in range(0,len(mask),256):
-        counts+=np.bincount(mask[y:y+256].ravel(),minlength=len(counts))
+def score_outlines(mask,polygons,counts=None):
+    if counts is None:
+        counts=np.zeros(int(mask.max())+1,np.int64)
+        for y in range(0,len(mask),256):
+            counts+=np.bincount(mask[y:y+256].ravel(),minlength=len(counts))
     rows=[]
     for p in polygons:
         poly=np.array(p['xy_native'],np.int32)

@@ -11,10 +11,13 @@ paths:  # Locate study inputs and outputs relative to the configured roots.
     color: main/Fast_Myo_color  # Output directory for color-based outlines, classifications, and cohort reports.
     color_review: main/Fast_Myo_color_review  # Directory for color-review panels and the decisions applied to candidate outlines.
     native: main/Fast_Myo_native  # Output directory for full-resolution cohort masks, measurements, and reports.
+    cellpose: main/Cellpose_SAM  # Calibrated masks and paired within-stain comparison report.
+    cellpose_analysis: main/Cellpose_SAM_analysis  # Fresh automatic morphology and separate visual review.
   experiments:  # Pilot and search directories, each resolved from the results directory.
     pilot: experiments/Fast_Myo_C1_pilot  # Location of the C1 pilot outputs and the visual decisions used for replay.
     highres: experiments/Fast_Myo_C1_highres  # Location of the full-resolution C1 comparison and its reviewed reference outlines.
     search: experiments/Fast_Myo_native_search  # Location of native search trials, rankings, and the method selected for the cohort.
+    cellpose_pilot: experiments/Cellpose_SAM  # Raw-stain references, frozen settings and search checkpoints.
 
 specimens:  # Assign each specimen a cohort and a plot color in figure display order.
   C1: [Control, "#95c8e8"]  # Group label and hex color used for C1 in cohort summaries and plots.
@@ -353,6 +356,43 @@ search:  # Design, schedule, and rank C1 trials of the native segmentation metho
       - 0.9  # Ranking distance unit for minimum donor solidity for recovery.
       - 25.0  # Ranking distance unit for minimum donor rim-to-interior contrast.
       - 0.95  # Ranking distance unit for minimum confirmation IoU for recovery.
+
+sam_publication:
+  frozen_parameters:  # Working pitch in µm/pixel, foreground logit cutoff and maximum flow inconsistency.
+    Fast Myo: {pitch_um: 1.15, cellprob: 0.5, flow: 0.6}
+    H&E: {pitch_um: 0.92, cellprob: -1, flow: 0.6}
+  reference_sections: {"Fast Myo": 13, "H&E": 14}  # Verified section counts per stain.
+  reference_fibers: {"Fast Myo": 110870, "H&E": 121830}  # Previous verified automatic profiles by stain.
+  display_level: 2  # Raw crop pyramid level matching the v2 full-section review layout.
+
+cellpose_review:
+  level: 4  # Raw stain pyramid level used for sampling candidate fields.
+  green_limit: 214  # Upper green-channel intensity for raw tissue coverage.
+  red_green_min: 8  # Minimum red-minus-green intensity for raw tissue coverage.
+  min_fraction: 0.32  # Minimum stained fraction of a candidate field.
+  edge_fraction: 0.65  # Target stained area fraction for sampling edge fields.
+  ranked_fraction: 0.125  # Sample uniformly from this leading fraction of candidates in each stratum.
+  coverage_exponent: 4  # Weight of stain coverage when balancing it with gradient isotropy in crowded fields.
+
+cellpose_sam:
+  model: cpsam_v2  # Pretrained RGB model, loaded locally on CUDA.
+  pitch_um: [0.46, 0.92]  # Isotropic working pixel size in µm.
+  cellprob: [-1, 0, 1]  # Foreground logit cutoffs for Cellpose dynamics.
+  flow: [0.2, 0.4, 0.6]  # Maximum flow inconsistency for retaining an object.
+  batch_size: 16  # Network tiles per GPU batch.
+  core_um: 580  # Side of the tile interior in µm, before adding segmentation.halo_um.
+  duplicate_iou: 0.45  # Minimum overlap in the shared tile context for duplicate labels.
+  he_seed_um: [2.8, 4.5, 6]  # Distance peak prominence in µm for the H&E comparator.
+  he_boundary: [12, 21, 30]  # Bright septum strength in intensity units for the H&E comparator.
+  he_green_limit: 216  # Upper green-channel intensity in the H&E tissue support.
+  glass_green: 225  # Skip inference only when every green pixel in a padded tile exceeds this value.
+  he_development: '5504_21952'  # C1 H&E development crop origin, in native slide pixels.
+  he_reserved: '5952_5984'  # C1 H&E held-out crop origin, in native slide pixels.
+  review_width_um: 144  # Raw field width, including surrounding tissue for tracing.
+  review_inner_fraction: 0.6  # Central fraction of field width scored for eligible centers.
+  seed: 31945  # Reproducible raw field selection and complete-outline sampling.
+  small_area_um2: 500  # Reference outline area threshold for the descriptive small-fiber audit.
+  budget_hours: 9  # Total wall-clock budget, including review, inference and publication.
 
 runtime:  # Set worker counts, polling intervals, and resource budgets for pipeline jobs.
   crop_write_workers: 8  # Maximum TIFF workers encoding tiles while writing each section crop.
