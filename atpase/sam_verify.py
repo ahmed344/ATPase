@@ -56,7 +56,7 @@ def verify_automatic(root, crops):
         if not matches_signature(auto["signature"], inputs, "eligibility"):
             raise ValueError(f"Source or inference settings differ: {dest}")
         check_files(dest, auto)
-        table = pd.read_csv(dest / "measurements.csv")
+        table = pd.read_csv(dest / "measurements.csv", float_precision="round_trip")
         for key in ("stain", "specimen", "group", "image_id"):
             if not table[key].eq(inputs[key]).all():
                 raise ValueError(f"Section {key} mismatch: {dest}")

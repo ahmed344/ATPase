@@ -8,7 +8,8 @@ from scipy import ndimage as ndi
 from atpase.config import settings
 
 REASONS = {1: "crop edge", 2: "insufficient resolved area", 3: "elongated",
-           4: "irregular or disrupted outline", 12: "outer tissue layer"}
+           4: "irregular or disrupted outline", 12: "outer tissue layer",
+           13: "small H&E nuclear-staining fragment", 14: "small H&E speck on pale background"}
 
 def ellipse(radius):
     return cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * radius + 1, 2 * radius + 1))

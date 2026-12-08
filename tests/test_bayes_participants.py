@@ -1,4 +1,5 @@
 import json
+import shutil
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -157,4 +158,24 @@ class ParticipantSelectionTests(unittest.TestCase):
         with (self.primary / "fibers.csv").open("a") as out:
             out.write("\n")
         with self.assertRaisesRegex(ValueError, "Checksum differs"):
+            self.read()
+
+    def test_he_republication_preserves_draw_binding_only_for_identical_fast_myo(self):
+        before = self.read().effective
+        archive = self.primary.with_name("Cellpose_SAM_analysis_before_HE_cleanup")
+        shutil.copytree(self.primary, archive)
+        marker = self.primary / "verification.json"
+        proof = json.loads(marker.read_text())
+        path = self.primary / "fibers.csv"
+        table = pd.read_csv(path)
+        combined = pd.concat([table, table.iloc[:1].assign(stain="H&E")], ignore_index=True)
+        combined.to_csv(path, index=False)
+        proof["primary_sha256"][path.name] = digest(path)
+        marker.write_text(json.dumps(proof))
+        self.assertEqual(self.read().effective, before)
+        combined.loc[0, "area_um2"] += 1
+        combined.to_csv(path, index=False)
+        proof["primary_sha256"][path.name] = digest(path)
+        marker.write_text(json.dumps(proof))
+        with self.assertRaisesRegex(ValueError, "different published Fast Myo"):
             self.read()

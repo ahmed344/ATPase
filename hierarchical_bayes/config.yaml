@@ -6,7 +6,7 @@ output: main/Cellpose_SAM_Fast_Myo_hierarchical_bayes  # Full-cohort directory u
 
 participants:  # Include all sections and eligible fibers from these people in the Bayesian comparison.
   patients: [P1, P2, P3, P10]
-  controls: [C1, C2]
+  controls: [C2, C3]
 
 # Independent Normal coefficients and half-Normal standard deviations on the natural-log scale.
 # The intercept is centered on the pooled log median for each metric and analysis.

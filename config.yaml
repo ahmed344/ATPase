@@ -5,6 +5,9 @@ paths:  # Locate study inputs and outputs relative to the configured roots.
   crop_output: Processed_new  # Directory under the study root where cropping writes new OME-TIFF pyramids.
   results: results  # Directory under the study root that contains the main and experimental runs.
   main:
+    sam_before_he_small_review: main/Cellpose_SAM_analysis_before_HE_small_profile_review  # Frozen 93,322-profile publication and previous signed decisions.
+    sam_he_review_stage: main/Cellpose_SAM_analysis_HE_review_stage  # Staged successor for verification before promotion.
+    sam_before_he_cleanup: main/Cellpose_SAM_analysis_before_HE_cleanup  # Verified publication used to bind earlier Fast Myo typing and draws.
     sam_comparison_archive: main/Cellpose_SAM  # Read-only historical comparison report and masks.
     cellpose_analysis: main/Cellpose_SAM_analysis  # Primary automatic masks, measurements and separate visual review.
     sam_typing: main/Cellpose_SAM_fast_myo_typing  # Local stain calls for primary automatic SAM profiles.
@@ -60,6 +63,23 @@ measurement:  # Measure calibrated profiles and filter them by calibrated shape 
   glass_opening_um: 4  # Opening radius in µm for removing small specks from the estimated stained area.
   interior_um: 2  # Distance in µm to erode a profile before measuring its interior stain.
 
+he_cleanup:  # Additional eligibility screen for small, already accepted H&E labels.
+  small_area_um2: 75  # Apply the stronger nuclear test strictly below this native area in µm².
+  small_max_red: 150  # Maximum median core red on the registered RGB grid.
+  small_min_red_drop: 18  # Minimum ring minus core red for small nuclear fragments.
+  small_min_chroma_drop: 8  # Minimum ring minus core red-minus-blue for small nuclear fragments.
+  level: 2  # Registered RGB pyramid level. All color limits below use 8-bit channel values.
+  max_area_um2: 200  # Largest native profile area to screen, in µm².
+  ring_um: 3  # Radius of the ring outside the label used for local stain comparison, in µm.
+  nuclear_max_red: 115  # Upper limit on median core red intensity for a dark fragment.
+  nuclear_max_red_minus_blue: 35  # Maximum core red minus blue for a nuclear-colored object.
+  nuclear_min_red_drop: 30  # Minimum decrease in red from the surrounding ring to the core.
+  nuclear_min_chroma_drop: 14  # Minimum decrease in red minus blue from ring to core.
+  debris_min_ring_green: 195  # Minimum ring green for pale background.
+  debris_min_green: 140  # Minimum core green for a pale speck.
+  debris_max_red_minus_blue: 3  # Upper limit on core red minus blue for pale debris.
+  debris_min_red_drop: 6  # Minimum red decrease distinguishing the speck from its background.
+
 review:  # Choose visual review fields and ranked profiles in each section.
   largest_candidates: 8  # Number of the largest automatic profiles per section to show in the size review.
   field_side_um: 275  # Target side length in µm for a square visual review field.
@@ -86,7 +106,7 @@ sam_publication:
     Fast Myo: {pitch_um: 1.15, cellprob: 0.5, flow: 0.6}
     H&E: {pitch_um: 0.92, cellprob: -1, flow: 0.6}
   reference_sections: {"Fast Myo": 13, "H&E": 14}  # Verified section counts per stain.
-  reference_fibers: {"Fast Myo": 110870, "H&E": 121830}  # Previous verified automatic profiles by stain.
+  reference_fibers: {"Fast Myo": 110870, "H&E": 89591}  # Expected automatic profiles after H&E small-object screening.
   display_level: 2  # Raw crop pyramid level matching the v2 full-section review layout.
 
 cellpose_sam:

@@ -39,6 +39,21 @@ def fast_myo_tables(root, config):
     return sections, fibers, proof, hashlib.sha256(verification).hexdigest()
 
 
+def original_fast_myo_binding(archive, config, sections, fibers, proof):
+    """Recover the original combined-table binding only for identical Fast Myo inputs."""
+    if not (archive / "verification.json").is_file():
+        return None
+    old_sections, old_fibers, old_proof, old_hash = fast_myo_tables(archive, config)
+    if not old_sections.equals(sections) or not old_fibers.equals(fibers):
+        return None
+    for ident in sections.image_id:
+        for name in ("section.json", "fibers.ome.tif", "measurements.csv"):
+            key = f"images/Fast_Myo/{ident}/{name}"
+            if old_proof[key] != proof[key]:
+                return None
+    return {k: old_proof[k] for k in ("fibers.csv", "sections.csv")}, old_hash
+
+
 def typing_settings(cfg):
     keys = ("envelope_sample_um", "envelope_closing_um", "glass_percentile", "glass_contrast",
             "glass_opening_um", "interior_um")

@@ -9,7 +9,7 @@ import pandas as pd
 import yaml
 
 from atpase.config import load_config
-from atpase.sam_inputs import fast_myo_tables, typing_settings, verified_csv
+from atpase.sam_inputs import fast_myo_tables, original_fast_myo_binding, typing_settings, verified_csv
 
 DEFAULT = Path(__file__).with_name("config.yaml")
 METRICS = {"area_um2": ("Cross-sectional area", "µm²"), "min_feret_um": ("Minimum Feret diameter", "µm")}
@@ -97,20 +97,26 @@ def selected_specimens(cfg, specimens):
     return {person: entry for person, entry in specimens.items() if person in selected}
 
 
-def read_analysis(filename=DEFAULT):
+def read_analysis(filename=DEFAULT, *, study=None):
     filename = Path(filename).resolve()
     cfg = yaml.safe_load(filename.read_text())
     validate_settings(cfg)
-    study = load_config(filename.parent / cfg["study_config"])
+    if study is None:
+        study = load_config(filename.parent / cfg["study_config"])
     source = study.path(cfg["input"])
     output = (study.path("results") / cfg["output"]).resolve()
     typing = study.path(cfg["typing_input"])
     sections, primary, proof, verification_hash = fast_myo_tables(source, study.values["sam_publication"])
     provenance_bytes = (typing / "provenance.json").read_bytes()
     provenance = json.loads(provenance_bytes)
-    for name in ("sections.csv", "fibers.csv"):
-        if provenance["primary_sha256"][name] != proof[name]:
-            raise ValueError(f"Typing used different published measurements: {name}")
+    if any(provenance["primary_sha256"][k] != proof[k] for k in ("sections.csv", "fibers.csv")):
+        # Legacy typing and posterior signatures bind the combined two-stain tables.
+        # Verify the original publication and prove equivalence of every Fast Myo input.
+        binding = original_fast_myo_binding(study.path("sam_before_he_cleanup"),
+                                            study.values["sam_publication"], sections, primary, proof)
+        if binding is None or binding[0] != provenance["primary_sha256"]:
+            raise ValueError("Typing used different published Fast Myo measurements")
+        verification_hash = binding[1]
     if provenance["settings"] != typing_settings(study.values):
         raise ValueError("Typing settings differ from the study configuration")
     if set(provenance["sections"]) != set(sections.image_id):

@@ -21,7 +21,7 @@ from atpase.config import config, parse_args, pool_config, settings, study_path
 from atpase.images import image_id, read_level, read_mask, sections, spec
 from atpase.storage import digest, write_json
 from atpase.measurement import ellipse, tissue_envelope
-from atpase.sam_inputs import fast_myo_tables, verify_hash, typing_settings
+from atpase.sam_inputs import fast_myo_tables, original_fast_myo_binding, verify_hash, typing_settings
 
 CENTROIDS = ["centroid_x_level0_px", "centroid_y_level0_px"]
 
@@ -199,6 +199,12 @@ def run(jobs):
         raise ValueError("Expected a positive section worker count")
     root, output = study_path("cellpose_analysis"), study_path("sam_typing")
     manifest, fibers, proof, _ = fast_myo_tables(root, settings("sam_publication"))
+    table_hashes = {k: proof[k] for k in ("fibers.csv", "sections.csv")}
+    if "sam_before_he_cleanup" in settings("paths")["main"]:
+        binding = original_fast_myo_binding(study_path("sam_before_he_cleanup"),
+                                            settings("sam_publication"), manifest, fibers, proof)
+        if binding is not None:
+            table_hashes = binding[0]
     paths = {image_id(p): p for stain, p in sections() if stain == "Fast Myo"}
     if set(paths) != set(manifest.image_id):
         raise ValueError("Mounted Fast Myo crops differ from the SAM inventory")
@@ -214,7 +220,7 @@ def run(jobs):
         calls.to_csv(stage / "typed_fibers.csv", index=False)
         record = {"settings": typing_settings(config().values),
                   "sections": dict(zip(manifest.image_id, [meta for _, meta in results])),
-                  "primary_sha256": {k: proof[k] for k in ("fibers.csv", "sections.csv")},
+                  "primary_sha256": table_hashes,
                   "typed_fibers_sha256": digest(stage / "typed_fibers.csv")}
         write_json(stage / "provenance.json", record)
         for name in ("typed_fibers.csv", "provenance.json"):

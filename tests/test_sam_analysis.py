@@ -1,10 +1,14 @@
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
 
 from atpase.config import settings
+from atpase.he_cleanup import filter_section, rejection_reasons
+from atpase.he_visual_review import record_sheet, small_review
 from atpase.sam import geometry
 from atpase.sam_analysis import matches_signature
 from atpase.sam_publication import summaries
@@ -12,6 +16,68 @@ from atpase.sam_review import adjudicate
 
 
 class MorphologyPublicationTests(unittest.TestCase):
+    def test_blind_sheet_requires_one_decision_per_label_and_prevents_overwrite(self):
+        labels = pd.DataFrame({"label": [11, 89], "image_sha256": "image", "mask_sha256": "mask"})
+        with TemporaryDirectory() as temp, patch("atpase.he_visual_review.sheet_rows", return_value=(labels, "sheet")):
+            root = Path(temp)
+            for codes, reviewer in [("a", "reader"), ("ax", "reader"), ("an", " ")]:
+                with self.assertRaises(ValueError):
+                    record_sheet(root, 1, codes, reviewer)
+            record_sheet(root, 1, "an", "reader")
+            record_sheet(root, 1, "an", "reader")
+            with self.assertRaises(AssertionError):
+                record_sheet(root, 1, "na", "reader")
+            signed = pd.read_csv(small_review(root)/"decisions/001/decisions.csv")
+            pd.testing.assert_frame_equal(signed, labels.assign(visual_code=["a", "n"], reviewer="reader",
+                                                               sheet_sha256="sheet"))
+
+    def test_stronger_he_rule_uses_strict_native_area_and_inclusive_local_contrasts(self):
+        cfg = settings("he_cleanup")
+        # Each successive near miss violates exactly one small-profile criterion.
+        columns = ["label", "area_um2", "r", "b", "ring_r", "ring_b"]
+        features = pd.DataFrame([
+            (7, 74.99, 150, 115, 168, 125),
+            (9, 75.00, 150, 115, 168, 125),
+            (17, 74.99, 151, 116, 169, 126),
+            (23, 74.99, 150, 114, 168, 124),
+            (38, 74.99, 150, 115, 167, 124),
+            (49, 74.99, 150, 115, 168, 126),
+        ], columns=columns).assign(g=50, ring_g=60)
+        self.assertEqual(rejection_reasons(features, cfg).label.tolist(), [7])
+        previous = {k: v for k, v in cfg.items() if not k.startswith("small_")}
+        self.assertTrue(rejection_reasons(features, previous).empty)
+
+    def test_he_cleanup_uses_local_stain_and_native_area_without_renumbering(self):
+        labels = np.zeros((64, 120), np.uint32)
+        rgb = np.full((32, 60, 3), [160, 62, 115], dtype=np.uint8)
+        for i, label in enumerate((31, 72, 81, 102, 139)):
+            x = i * 10 + 3
+            labels[10:22, 2*x:2*(x+6)] = label
+        rgb[5:11, 3:9] = [80, 16, 75]  # Dark and bluer than its immediate surroundings.
+        rgb[1:16, 10:22] = [80, 16, 75]  # Same core color in uniformly dark tissue.
+        rgb[1:16, 20:32] = [223, 215, 229]
+        rgb[5:11, 23:29] = [185, 165, 190]  # Pale debris on glass.
+        rgb[5:11, 33:39] = [80, 16, 75]  # Outside the native area screening range.
+        rgb[5:11, 43:49] = [148, 45, 99]  # Small eosinophilic profile.
+        labels[36, 81] = 149  # Falls between registered pyramid samples.
+        previous = labels.copy()
+        excluded = np.zeros_like(labels)
+        excluded[60, 2] = 9
+        reasons = pd.DataFrame({"label": [9], "reason": ["crop edge"]})
+        table = pd.DataFrame({"label": [31, 72, 81, 102, 139, 149], "area_um2": [200, 36, 36, 201, 36, 36]})
+        with patch("atpase.he_cleanup.read_level", return_value=(rgb, [1., 1.], [2, 2])):
+            kept, rejected = filter_section("source", labels, excluded, table, reasons)
+            again, same = filter_section("source", labels, excluded, kept, rejected)
+        self.assertEqual(kept.label.tolist(), [72, 102, 139, 149])
+        self.assertEqual(rejected.label.tolist(), [9, 31, 81])
+        self.assertIn("nuclear", rejected.iloc[1].reason)
+        self.assertIn("background", rejected.iloc[2].reason)
+        np.testing.assert_array_equal(labels, np.where(np.isin(previous, [31, 81]), 0, previous))
+        np.testing.assert_array_equal(excluded[previous > 0], np.where(labels == 0, previous, 0)[previous > 0])
+        self.assertEqual(excluded[60, 2], 9)
+        pd.testing.assert_frame_equal(again, kept)
+        pd.testing.assert_frame_equal(same, rejected)
+
     def test_historical_checkpoint_requires_all_active_settings_and_input_identity(self):
         expected = {"eligibility": {"min_area_um2": 18}, "source_sha256": "source"}
         historic = {**expected, "eligibility": {"min_area_um2": 18, "texture_fraction": .025}}
