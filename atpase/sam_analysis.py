@@ -6,13 +6,10 @@ from collections import Counter
 
 import numpy as np
 
-from atpase.analysis import image_id, read_level
+from atpase.images import image_id, read_level, save_mask, sections, slug, spec
+from atpase.sam import geometry, load_model, model_record, predict, tiled
+from atpase.storage import digest, populate, write_json
 from atpase.config import settings, study_path
-from atpase.native import populate, write_json
-from atpase.native_geometry import save_mask
-from atpase.sam_comparison import geometry, load_model, predict, tiled
-from experiments.cellpose_fields import digest, sections
-from experiments.cellpose_sam import model_record, slug, spec
 
 
 FILES = ("fibers.ome.tif", "measurements.csv", "excluded.ome.tif", "exclusions.csv")
@@ -37,7 +34,7 @@ def folder(root, stain, path):
 
 
 def frozen_record(stain):
-    path = study_path("cellpose_pilot") / "search" / slug(stain) / "cellpose" / "frozen.json"
+    path = study_path("sam_reference") / "search" / slug(stain) / "cellpose" / "frozen.json"
     record = json.loads(path.read_text())
     if (record["parameters"] != settings("sam_publication")["frozen_parameters"][stain]
             or record["signature"]["model"]["model"] != settings("cellpose_sam")["model"]):
@@ -53,10 +50,16 @@ def signature(stain, path, frozen):
         "pixel_size_xy_um": scales, "parameters": frozen["parameters"],
         "model": frozen["signature"]["model"], "eligibility": settings("measurement"),
         "tiling": {k: cfg[k] for k in ("batch_size", "core_um", "duplicate_iou", "glass_green")},
-        "halo_um": settings("segmentation")["halo_um"],
+        "halo_um": cfg["halo_um"],
         "stain": stain, "specimen": path.parent.name.split()[0],
         "group": settings("specimens")[path.parent.name.split()[0]][0], "image_id": image_id(path),
     }
+
+
+def matches_signature(saved, expected, group):
+    """Old checkpoints also record settings used only by the retired workflows."""
+    active = {k: saved.get(group, {}).get(k) for k in expected[group]}
+    return {**saved, group: active} == expected
 
 
 def check_files(dest, record):
@@ -66,21 +69,22 @@ def check_files(dest, record):
 
 
 def infer(root, crops):
-    model = load_model()
-    provenance = model_record(model)
+    model = None
     for stain, path in crops:
         dest = folder(root, stain, path)
         frozen = frozen_record(stain)
-        if provenance != frozen["signature"]["model"]:
-            raise ValueError(f"Inference environment differs from the frozen {stain} model")
         inputs = signature(stain, path, frozen)
         with populate(dest) as stage:
             if stage is None:
                 record = json.loads((dest / "section.json").read_text())
-                if record["signature"] != inputs:
+                if not matches_signature(record["signature"], inputs, "eligibility"):
                     raise ValueError(f"Incompatible inference checkpoint: {dest}")
                 check_files(dest, record)
                 continue
+            if model is None:
+                model = load_model()
+            if model_record(model) != frozen["signature"]["model"]:
+                raise ValueError(f"Inference environment differs from the frozen {stain} model")
             start = time.monotonic()
             rgb, scales, _ = read_level(path, 0)
             mask = tiled(rgb, scales, lambda tile: predict(tile, scales, inputs["parameters"], model))

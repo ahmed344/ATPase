@@ -9,14 +9,13 @@ import pandas as pd
 import tifffile
 
 from atpase.config import settings
-from atpase.native_geometry import save_mask
-from atpase.sam_comparison import geometry, predict, seam_pairs, tiled
-from experiments.cellpose_report import agreement
-from experiments.cellpose_sam import spec, verify_mask
+from atpase.images import save_mask, spec
+from atpase.measurement import outer_layer, physical_geometry
+from atpase.sam import geometry, predict, seam_pairs, tiled, verify_mask
 from experiments.cellpose_scoring import evaluate_field, rates
 
 
-class ComparisonTests(unittest.TestCase):
+class SamTests(unittest.TestCase):
     def test_native_geometry_calibration_and_label_identity(self):
         labels = np.zeros((21, 35), np.uint32)
         labels[3:7, 5:14] = 900
@@ -61,7 +60,7 @@ class ComparisonTests(unittest.TestCase):
 
         with (
             patch.dict(settings("cellpose_sam"), core_um=30),
-            patch.dict(settings("segmentation"), halo_um=16),
+            patch.dict(settings("cellpose_sam"), halo_um=16),
         ):
             a = tiled(rgb, (1, 1), segment)
             b = tiled(rgb, (1, 1), segment, workers=3)
@@ -143,8 +142,28 @@ class ComparisonTests(unittest.TestCase):
         self.assertEqual(
             (out[0]["iou"], out[0]["area_error_um2"], out[0]["feret_error_um"]), (1.0, 0.0, 0.0)
         )
-        self.assertEqual(agreement([mask, mask], [g, g], (0.5, 2))["pairs_iou_above_half"], len(g))
+
+    def test_rotated_rectangle(self):
+        mask = np.zeros((120, 120), np.uint8)
+        corners = cv2.boxPoints(((60, 60), (60, 24), 32)).round().astype(np.int32)
+        cv2.fillConvexPoly(mask, corners, 1)
+        feret, _, _ = physical_geometry(mask, 1, 1)
+        self.assertLess(abs(feret - 24), 3)
 
 
-if __name__ == "__main__":
-    unittest.main()
+    def test_pale_internal_band_is_part_of_tissue(self):
+        labels = np.zeros((200,300),np.int32)
+        rgb = np.full((*labels.shape,3),235,np.uint8)
+        rgb[20:180,20:280] = 180
+        # A broad band of connective tissue separates two groups of fibers.
+        n = 0
+        for y in range(24,166,28):
+            for x in (24,52,80,108,180,208,236,262):
+                n += 1
+                labels[y:y+18,x:x+16] = n
+        plausible = np.ones(n+1,dtype=bool)
+        plausible[0] = False
+        exterior = set(outer_layer(labels,plausible,(1,1),rgb))
+        self.assertIn(labels[82,25],exterior)
+        self.assertNotIn(labels[82,109],exterior)
+        self.assertNotIn(labels[82,181],exterior)

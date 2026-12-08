@@ -1,5 +1,7 @@
 """Reproduce the observed superplots, contrast summaries and model checks from saved draws."""
 import html
+import os
+from urllib.parse import quote
 from pathlib import Path
 
 import arviz as az
@@ -188,7 +190,7 @@ def render_report(a, contrasts, attempts, checks, figures, selected, sections):
     people = a.people_per_group
     body = ["<h1>ASCC3 fiber morphology by group and fiber type</h1>",
             '<p><a href="#type-comparisons">Type 1 versus type 2</a> · <a href="#section-differences">Within-person section differences</a> · <a href="#diagnostics">Chain diagnostics</a> · <a href="#predictive">Model fit</a></p>',
-            f"<p>{len(a.fibers):,} Fast Myo fibers from {len(a.coverage)} section crops, "
+            f"<p>{len(a.fibers):,} primary automatic Cellpose-SAM Fast Myo fibers from {len(a.coverage)} section crops, "
             f"{people['Patient']} patients and {people['Control']} controls. "
             f"The 95% highest-density interval excludes zero for {supported} of {len(table)} contrasts.</p>",
             f"<p>In {limited} of {len(selected)} final fits, a majority of observed lower or upper fiber "
@@ -232,7 +234,10 @@ def render_report(a, contrasts, attempts, checks, figures, selected, sections):
                  "by group and, in typed fits, by type. Gaussian effects are integrated analytically during "
                  "NUTS sampling and recovered by conditional Gaussian simulation at every posterior draw. "
                  "All fibers contribute through the log measurements and their within-cell squared deviations.</p>",
-                 "<p>The biological replication is at the person level. Uncertainty in the group contrast "
+                 f"<p>Fast Myo calls use local blue-minus-red stain within each registered SAM mask at level "
+                 f"{a.effective['typing_settings']['typing']['level']}. "
+                 "Locally light fibers are type 1 and locally dark fibers are type 2 under the study’s fast-myosin interpretation. "
+                 "The biological replication is at the person level. Uncertainty in the group contrast "
                  "reflects the small cohort. The all-fiber analysis includes unresolved calls. Type-specific "
                  "contrasts describe the fibers assigned to each type.</p>"])
     diagnostic_rows = []
@@ -265,7 +270,19 @@ def render_report(a, contrasts, attempts, checks, figures, selected, sections):
                  "in individual fibers and warrant caution when interpreting model-based contrasts.</p>"])
     for metric, mode in selected:
         title = diagnostic_plots.fit_title(metric, mode)
-        body.extend([f"<h3>{title}</h3><div class='panels'>",
+        tails = checks.loc[(checks.metric == metric) & (checks["mode"] == mode)
+                           & checks["quantile"].isin([0.1, 0.9])]
+        misses = tails.loc[~tails.inside]
+        finding = f"{len(misses)} of {len(tails)} observed tail quantiles fell outside the 95% predictive intervals."
+        if len(misses):
+            # Report relative errors on the measurement scale, for comparable tail discrepancies.
+            worst = misses.loc[(misses.predicted / misses.observed - 1).abs().idxmax()]
+            unit = METRICS[metric][1]
+            finding += (f" The largest relative discrepancy occurred for {worst.person} ({STRATA[worst.stratum]}). "
+                        f"The observed {int(worst['quantile'] * 100)}th percentile was {worst.observed:,.1f} {unit}. "
+                        f"The model predicted {worst.predicted:,.1f} {unit} "
+                        f"(95% interval {worst.low:,.1f}–{worst.high:,.1f}).")
+        body.extend([f"<h3>{title}</h3><p>{html.escape(finding)}</p><div class='panels'>",
                      diagnostic_figure(f"{metric}_{mode}_distributions", title + " · observed and replicated distributions"),
                      diagnostic_figure(f"{metric}_{mode}_quantiles", title + " · predictive intervals by person"), "</div>"])
     summary = checks.groupby(["metric", "mode", "quantile"]).inside.agg(["sum", "count"]).reset_index()
@@ -276,8 +293,10 @@ def render_report(a, contrasts, attempts, checks, figures, selected, sections):
                  link("section_coverage.csv", "Counts and unresolved percentages by section"),
                  "<h2>Reproduction</h2>", link("effective_config.json", "Settings, software and input hashes") + " · " +
                  link("figure_manifest.csv", "Figure annotations and fiber counts") + " · " +
-                 link("https://github.com/ahmed344/mito-counter/tree/22b9183b20571dbedb15bea8748eba9aafbac0d0/c3_patients",
-                      "Reference analysis")])
+                 link(quote(os.path.relpath(Path(a.effective["primary"]) / "report.html", a.output)),
+                      "Primary automatic masks and measurements") + " · " +
+                 link(quote(os.path.relpath(Path(a.effective["typing"]) / "provenance.json", a.output)),
+                      "Typing settings and section checksums")])
     style = """body{font:16px/1.5 system-ui,sans-serif;max-width:1180px;margin:48px auto;padding:0 24px;color:#192637}
     table{border-collapse:collapse;font-variant-numeric:tabular-nums;margin:12px 0 16px}td,th{padding:5px 12px;border-bottom:1px solid #ddd}
     th{text-align:left}h2{margin-top:42px}a{color:#14587c}.panels{display:flex;flex-wrap:wrap;gap:12px}figure{flex:1 1 400px;margin:0}

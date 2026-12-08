@@ -5,12 +5,20 @@ import numpy as np
 import pandas as pd
 
 from atpase.config import settings
-from atpase.sam_comparison import geometry
+from atpase.sam import geometry
+from atpase.sam_analysis import matches_signature
 from atpase.sam_publication import summaries
 from atpase.sam_review import adjudicate
 
 
 class MorphologyPublicationTests(unittest.TestCase):
+    def test_historical_checkpoint_requires_all_active_settings_and_input_identity(self):
+        expected = {"eligibility": {"min_area_um2": 18}, "source_sha256": "source"}
+        historic = {**expected, "eligibility": {"min_area_um2": 18, "texture_fraction": .025}}
+        self.assertTrue(matches_signature(historic, expected, "eligibility"))
+        for changed in ({"eligibility": {}}, {"eligibility": {"min_area_um2": 19}}, {"source_sha256": "other"}):
+            self.assertFalse(matches_signature({**historic, **changed}, expected, "eligibility"))
+
     def test_exclusion_output_preserves_frozen_filter_and_sparse_ids(self):
         labels = np.zeros((50, 80), np.uint32)
         labels[10:20, 10:20] = 100

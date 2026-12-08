@@ -12,22 +12,19 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
-from atpase.analysis import METRICS, short_id
+from atpase.images import METRICS, short_id, slug
+from atpase.storage import digest, verify_links, write_json
 from atpase.config import settings
-from atpase.native import write_json
 from atpase.sam_analysis import FILES, folder
 from atpase.sam_review import notes_path, review_section
 from atpase.sam_verify import verify_automatic
-from experiments.cellpose_fields import digest
-from experiments.cellpose_sam import slug
-from native_myo_cohort import verify_links
 
 
 KEYS = ["stain", "group", "specimen"]
-PRIMARY = ("fibers.csv", "sections.csv", "specimens.csv", "cohort.csv", "comparison.csv", "report.html")
+PRIMARY = ("fibers.csv", "sections.csv", "specimens.csv", "cohort.csv", "report.html")
 
 
-def summaries(fibers, comparison):
+def summaries(fibers, inventory):
     def summary(keys):
         return fibers.groupby(keys, sort=False).agg(
             n_fibers=("label", "size"), area_median_um2=("area_um2", "median"),
@@ -38,7 +35,7 @@ def summaries(fibers, comparison):
             min_feret_q75_um=("min_feret_um", lambda v: v.quantile(.75)),
         ).reset_index()
     keys = [*KEYS, "image_id"]
-    sections = comparison[keys].merge(summary(keys), how="left", validate="one_to_one")
+    sections = inventory[keys].merge(summary(keys), how="left", validate="one_to_one")
     sections["n_fibers"] = sections.n_fibers.fillna(0).astype(int)
     people = sections.groupby(KEYS, sort=False).size().rename("n_sections").reset_index()
     people = people.merge(summary(KEYS), how="left", validate="one_to_one")
@@ -85,29 +82,23 @@ def document(title, body):
             f'<main><h1>{escape(title)}</h1>{body}</main></html>')
 
 
-def write_primary_report(root, crops, comps, groups):
+def write_primary_report(root, crops, inventory, groups):
     links = [link(root, root / name, title) for name, title in (
         ("fibers.csv", "Download all automatic fibers"), ("sections.csv", "Section summaries"),
         ("specimens.csv", "Specimen summaries"), ("cohort.csv", "Group summaries"),
-        ("comparison.csv", "Previous-run comparison"), ("reviewed/report.html", "Separate AI visual review"))]
+        ("reviewed/report.html", "Separate AI visual review"))]
     body = ["<p>Primary measurements for statistical testing. Each row represents an automatically accepted "
             "profile in a native section mask. Centroids use level-0 crop pixels. Area and minimum Feret "
             "diameter use the calibrated native pixel footprint.</p>", "<p>" + " · ".join(links) + "</p>",
             "<p>Group summaries give each person one observation, their median across accepted fibers in "
             "all their sections for that stain. Open points show section medians. No fiber types were assigned.</p>"]
-    for stain, part in comps.groupby("stain", sort=False):
-        count, old = part.automatic.sum(), part.previous.sum()
-        details = (f'{part.changed_label_pixels.sum():,} native label pixels differed; '
-                   f'{part.labels_added.sum():,} labels added, {part.labels_lost.sum():,} lost, '
-                   f'{part.labels_with_changed_measurements.sum():,} shared labels had different measurements.')
-        if not (part[["changed_label_pixels", "labels_added", "labels_lost", "labels_with_changed_measurements"]]
-                .to_numpy().any()):
-            details = "Every native label pixel and every recorded measurement matched the previous run."
+    for stain, part in inventory.groupby("stain", sort=False):
+        count = part.automatic.sum()
         sample = next(path for s, path in crops if s == stain)
         inputs = json.loads((folder(root, stain, sample) / "section.json").read_text())["signature"]
         params = inputs["parameters"]
         body.extend([f"<h2>{escape(stain)}</h2><p>{len(part)} crops · {count:,} accepted profiles · "
-                     f"{part.automatic_exclusions.sum():,} automatic exclusions. Previous run {old:,}. {details}</p>",
+                     f"{part.automatic_exclusions.sum():,} automatic exclusions.</p>",
                      f'<p>{escape(inputs["model"]["model"])} on {escape(inputs["model"]["gpu"])} · '
                      f'{params["pitch_um"]} µm/pixel · cell probability threshold {params["cellprob"]:g} · '
                      f'flow threshold {params["flow"]} · minimum area {inputs["eligibility"]["min_area_um2"]} µm².</p>',
@@ -137,12 +128,14 @@ def write_primary_report(root, crops, comps, groups):
 
 def primary_hashes(root, crops):
     paths = [root / k for k in PRIMARY]
+    if (root / "comparison.csv").is_file():  # Include the archived artifact in the published hash manifest.
+        paths.append(root / "comparison.csv")
     paths.extend(root / f"{slug(stain)}_morphology.png" for stain in dict.fromkeys(s for s, _ in crops))
     paths.extend(folder(root, s, p) / k for s, p in crops for k in (*FILES, "section.json"))
     return {str(p.relative_to(root)): digest(p) for p in paths}
 
 
-def apply_reviews(root, crops, comparison, *, verify_only):
+def apply_reviews(root, crops, inventory, *, verify_only):
     dest = root / "reviewed"
     before = primary_hashes(root, crops)
     tables, decisions, notes = [], [], []
@@ -153,7 +146,7 @@ def apply_reviews(root, crops, comparison, *, verify_only):
         notes.append(note)
     fibers = pd.concat(tables, ignore_index=True)
     reviewed = pd.concat(decisions, ignore_index=True)
-    sections, people, groups = summaries(fibers, comparison)
+    sections, people, groups = summaries(fibers, inventory)
     products = {"fibers.csv": fibers, "decisions.csv": reviewed, "sections.csv": sections,
                 "specimens.csv": people, "cohort.csv": groups}
     findings = dest / "inputs" / "findings.json"
@@ -204,18 +197,19 @@ def finish(root, crops, action):
     with (root / ".publication.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if action == "review":
-            comparison = pd.read_csv(root/"comparison.csv")
+            inventory = pd.read_csv(root/"sections.csv")
             published = json.loads((root/"verification.json").read_text())
             if primary_hashes(root, crops) != published["primary_sha256"]:
                 raise ValueError("Primary publication has changed since verification")
-            apply_reviews(root, crops, comparison, verify_only=False)
+            apply_reviews(root, crops, inventory, verify_only=False)
             return
-        fibers, comparison = verify_automatic(root, crops)
-        sections, people, groups = summaries(fibers, comparison)
-        np.testing.assert_array_equal(sections.n_fibers, comparison.automatic)
-        products = {"fibers.csv": fibers, "comparison.csv": comparison, "sections.csv": sections,
+        verify_primary = action == "verify" or (root / "verification.json").is_file()
+        fibers, inventory = verify_automatic(root, crops)
+        sections, people, groups = summaries(fibers, inventory)
+        np.testing.assert_array_equal(sections.n_fibers, inventory.automatic)
+        products = {"fibers.csv": fibers, "sections.csv": sections,
                     "specimens.csv": people, "cohort.csv": groups}
-        if action != "verify":
+        if not verify_primary:
             reviewed = root / "reviewed"
             reviewed.mkdir(exist_ok=True)
             if not (reviewed/"report.html").exists():
@@ -227,7 +221,7 @@ def finish(root, crops, action):
                     df.to_csv(stage/name, index=False)
                 for stain, part in people.groupby("stain"):
                     person_plot(stain, part, sections[sections.stain.eq(stain)], stage/f"{slug(stain)}_morphology.png")
-                (stage/"report.html").write_text(write_primary_report(root,crops,comparison,groups))
+                (stage/"report.html").write_text(write_primary_report(root,crops,inventory,groups))
                 for p in sorted(stage.iterdir(), key=lambda p: p.name == "report.html"):
                     p.replace(root/p.name)
         for name, df in products.items():
@@ -235,12 +229,12 @@ def finish(root, crops, action):
         verify_links(root/"report.html")
         proof = {"verified_sections": len(crops), "automatic_fibers": len(fibers),
                  "primary_sha256": primary_hashes(root, crops)}
-        if action == "verify":
+        if verify_primary:
             if json.loads((root/"verification.json").read_text()) != proof:
                 raise ValueError("Primary publication verification differs")
-            if (root/"reviewed"/"verification.json").exists():
-                apply_reviews(root, crops, comparison, verify_only=True)
         else:
             write_json(root/"verification.json", proof)
-            if action == "run" and all(notes_path(root,s,p).exists() for s,p in crops):
-                apply_reviews(root, crops, comparison, verify_only=False)
+        if (root/"reviewed"/"verification.json").exists():
+            apply_reviews(root, crops, inventory, verify_only=True)
+        elif action == "run" and all(notes_path(root,s,p).exists() for s,p in crops):
+            apply_reviews(root, crops, inventory, verify_only=False)

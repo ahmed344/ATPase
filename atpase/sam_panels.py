@@ -1,27 +1,23 @@
-"""V2 display-level overlays and native candidate galleries for both stains."""
+"""Registered display-level overlays and native candidate galleries for both stains."""
 
 import json
 
 import matplotlib.pyplot as plt
-import numpy as np
 import pandas as pd
 from PIL import Image, ImageDraw
 from scipy import ndimage as ndi
 import tifffile
 
-from atpase.analysis import METRICS, boundaries, image_id, image_views, read_level, short_id
+from atpase.images import (
+    METRICS, boundaries, image_id, image_views, read_level, read_mask, read_window, short_id,
+)
+from atpase.storage import digest, populate, write_json
 from atpase.config import settings
-from atpase.native import populate, read_window, write_json
-from atpase.sam_analysis import folder
-from experiments.cellpose_fields import digest
+from atpase.sam_analysis import folder, matches_signature
 
 
 PANEL_FILES = ("overview_full.jpg", "overview.jpg", "fields.jpg", "largest.jpg", "smallest.jpg",
                "distributions.png", "review_targets.csv")
-
-
-def read_mask(path):
-    return tifffile.imread(path, maxworkers=settings("runtime")["mask_workers"])
 
 
 def gallery(path, mask, boxes, rows, title, dest):
@@ -66,7 +62,7 @@ def make_panels(dest, path, stain):
     with populate(dest / "panels") as stage:
         if stage is None:
             saved = json.loads((dest / "panels" / "panels.json").read_text())
-            if saved["signature"] != signature:
+            if not matches_signature(saved["signature"], signature, "review"):
                 raise ValueError(f"Display settings differ from existing review panels: {dest}")
             return
         rgb, scales, (rx, ry) = read_level(path, level)

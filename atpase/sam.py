@@ -2,6 +2,8 @@
 
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
+from importlib.metadata import version
 from pathlib import Path
 
 import cv2
@@ -11,7 +13,8 @@ from scipy import ndimage as ndi
 
 from atpase.config import settings
 from atpase.measurement import REASONS, outer_layer, physical_geometry
-from atpase.segmentation import segment
+from atpase.images import read_mask, spec
+from atpase.storage import digest
 
 COLUMNS = ["label", "centroid_x_level0_px", "centroid_y_level0_px", "area_um2", "min_feret_um"]
 
@@ -29,36 +32,20 @@ def load_model():
     return model
 
 
-def predict(rgb, scales, params, model=None):
-    if "pitch_um" in params:
-        pitch = params["pitch_um"]
-        h, w = rgb.shape[:2]
-        size = (max(1, round(w * scales[0] / pitch)), max(1, round(h * scales[1] / pitch)))
-        working = cv2.resize(rgb, size, interpolation=cv2.INTER_AREA)
-        mask, _, _ = model.eval(
-            working,
-            channel_axis=-1,
-            batch_size=settings("cellpose_sam")["batch_size"],
-            min_size=1,
-            flow_threshold=params["flow"],
-            cellprob_threshold=params["cellprob"],
-        )
-        return cv2.resize(mask.astype(np.int32), (w, h), interpolation=cv2.INTER_NEAREST_EXACT)
-    # Green intensity rises across bright septa. Using green in the chromatic
-    # gradient channel gives a red-minus-green (eosin contrast) edge response.
-    proxy = rgb.copy()
-    proxy[:, :, 2] = rgb[:, :, 1]
-    labels, _, _ = segment(
-        proxy,
-        scales,
-        green_limit=settings("cellpose_sam")["he_green_limit"],
-        tile_size=max(rgb.shape[:2]),
-        fine_septa=True,
-        merge_basins=False,
-        seed_prominence=params["seed_um"],
-        septum_threshold=params["boundary"],
+def predict(rgb, scales, params, model):
+    pitch = params["pitch_um"]
+    h, w = rgb.shape[:2]
+    size = (max(1, round(w * scales[0] / pitch)), max(1, round(h * scales[1] / pitch)))
+    working = cv2.resize(rgb, size, interpolation=cv2.INTER_AREA)
+    mask, _, _ = model.eval(
+        working,
+        channel_axis=-1,
+        batch_size=settings("cellpose_sam")["batch_size"],
+        min_size=1,
+        flow_threshold=params["flow"],
+        cellprob_threshold=params["cellprob"],
     )
-    return labels
+    return cv2.resize(mask.astype(np.int32), (w, h), interpolation=cv2.INTER_NEAREST_EXACT)
 
 
 def seam_pairs(old, new, threshold):
@@ -97,7 +84,7 @@ def ordered_tiles(origins, worker, workers):
 def tiled(rgb, scales, infer, check_time=lambda: None, workers=1):
     cfg = settings("cellpose_sam")
     wcore, hcore = (max(1, round(cfg["core_um"] / p)) for p in scales)
-    hx, hy = (max(1, round(settings("segmentation")["halo_um"] / p)) for p in scales)
+    hx, hy = (max(1, round(cfg["halo_um"] / p)) for p in scales)
     h, w = rgb.shape[:2]
     result = np.zeros((h, w), np.uint32)
     parent = [0]
@@ -208,3 +195,29 @@ def geometry(mask, scales, rgb=None, *, exclusions=None):
         rejected = np.flatnonzero(reasons)
         return table, pd.DataFrame({"label": rejected, "reason": [REASONS[reasons[k]] for k in rejected]})
     return table
+
+
+@lru_cache(maxsize=1)
+def model_record(model):
+    import torch
+
+    return {
+        "model": Path(model.pretrained_model).name,
+        "sha256": digest(Path(model.pretrained_model)),
+        "cellpose": version("cellpose"),
+        "torch": str(torch.__version__),
+        "gpu": torch.cuda.get_device_name(model.device),
+    }
+
+
+def verify_mask(path, source, table):
+    shape, scales = spec(source)
+    out_shape, out_scales = spec(path)
+    if shape != out_shape or not np.allclose(scales, out_scales, rtol=0, atol=1e-12):
+        raise ValueError(f"Output geometry differs: {path}")
+    mask = read_mask(path)
+    measured = geometry(mask, scales).sort_values("label")
+    saved = table.sort_values("label")
+    np.testing.assert_array_equal(measured.label, saved.label)
+    np.testing.assert_allclose(measured[COLUMNS[1:]], saved[COLUMNS[1:]], rtol=0, atol=1e-5)
+    return mask

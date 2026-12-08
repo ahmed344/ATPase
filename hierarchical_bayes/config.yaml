@@ -1,7 +1,8 @@
 # Study paths, specimen assignments, palettes and machine budgets come from this file.
 study_config: ../config.yaml
-input: native  # Published cohort key in the study configuration.
-output: main/Fast_Myo_hierarchical_bayes  # Full-cohort directory under the study results root. Subsets use sibling directories.
+input: cellpose_analysis  # Verified primary SAM masks and morphology tables.
+typing_input: sam_typing  # Stain calls keyed to the primary SAM section and label.
+output: main/Cellpose_SAM_Fast_Myo_hierarchical_bayes  # Full-cohort directory under the study results root. Subsets use sibling directories.
 
 participants:  # Include all sections and eligible fibers from these people in the Bayesian comparison.
   patients: [P1, P2, P3, P10]

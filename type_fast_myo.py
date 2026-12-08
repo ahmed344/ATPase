@@ -1,9 +1,5 @@
-"""Command-line entry point for Fast Myo typing."""
-
-from atpase.typing import (
-    CENTROIDS, LocalFit, classify, color_calls, fit_neighborhood, fragment_ids, main,
-    resolve_fits, review_panel, run, summarize, verify_mask, write_report,
-)
+"""Classify the published automatic Fast Myo SAM fibers."""
+from atpase.typing import main
 
 
 if __name__ == "__main__":

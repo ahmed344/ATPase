@@ -1,4 +1,4 @@
-"""Verify automatic labels, calibration, projected previews and the frozen comparison."""
+"""Verify automatic labels, calibration, projected previews and calibrated measurements."""
 
 import json
 
@@ -7,14 +7,13 @@ import pandas as pd
 from PIL import Image
 from scipy import ndimage as ndi
 
-from atpase.analysis import outlined, read_level
-from atpase.config import settings, study_path
+from atpase.images import outlined, read_level, read_mask, spec
+from atpase.sam import verify_mask
+from atpase.storage import digest
+from atpase.config import settings
 from atpase.measurement import REASONS
-from atpase.sam_analysis import check_files, folder, frozen_record, signature
-from atpase.sam_comparison import COLUMNS
-from atpase.sam_panels import PANEL_FILES, read_mask
-from experiments.cellpose_fields import digest
-from experiments.cellpose_sam import spec, verify_mask
+from atpase.sam_analysis import check_files, folder, frozen_record, matches_signature, signature
+from atpase.sam_panels import PANEL_FILES
 
 
 def verify_preview(path, panels, meta, mask, excluded):
@@ -47,23 +46,14 @@ def verify_preview(path, panels, meta, mask, excluded):
             raise ValueError(f"Native overlay or stain alignment differs: {panels}")
 
 
-def reference_manifest():
-    df = pd.read_csv(study_path("cellpose") / "sections.csv").query("method == 'cellpose'")
-    if (df.groupby("stain").n_fibers.sum().to_dict() != settings("sam_publication")["reference_fibers"]
-            or not df.verified.all()):
-        raise ValueError("Reference cohort totals or verification status differ")
-    return df.set_index(["stain", "image_id"], verify_integrity=True)
-
-
 def verify_automatic(root, crops):
-    baseline = reference_manifest()
-    comparisons = []
+    inventory = []
     tables = []
     for stain, path in crops:
         dest = folder(root, stain, path)
         auto = json.loads((dest / "section.json").read_text())
         inputs = signature(stain, path, frozen_record(stain))
-        if inputs != auto["signature"]:
+        if not matches_signature(auto["signature"], inputs, "eligibility"):
             raise ValueError(f"Source or inference settings differ: {dest}")
         check_files(dest, auto)
         table = pd.read_csv(dest / "measurements.csv")
@@ -87,36 +77,20 @@ def verify_automatic(root, crops):
                 raise ValueError(f"Accepted and excluded masks overlap: {dest}")
         panels = dest / "panels"
         meta = json.loads((panels / "panels.json").read_text())
-        if (meta["signature"] != {"automatic": auto["sha256"],
+        if (not matches_signature(meta["signature"], {"automatic": auto["sha256"],
                                   "level": settings("sam_publication")["display_level"],
-                                  "review": settings("review")}
+                                  "review": settings("review")}, "review")
                 or any(digest(panels / k) != meta["sha256"][k] for k in PANEL_FILES)):
             raise ValueError(f"Review panels differ from their checkpoint: {dest}")
         verify_preview(path, panels, meta, mask, excluded)
-        del excluded
-        ref = baseline.loc[(stain, dest.name)]
-        reference = study_path("cellpose") / ref["mask"]
-        if digest(reference) != ref.mask_sha256:
-            raise ValueError(f"Changed reference mask: {reference}")
-        previous = read_mask(reference)
-        changed = sum(np.count_nonzero(mask[y:y+512] != previous[y:y+512]) for y in range(0, len(mask), 512))
-        del mask, previous
-        prev_table = pd.read_csv(study_path("cellpose") / ref.measurements)[COLUMNS].set_index("label")
-        current = table[COLUMNS].set_index("label")
-        common = prev_table.index.intersection(current.index)
-        dif = prev_table.loc[common].ne(current.loc[common]).any(axis=1)
-        comparisons.append({"stain": stain, "specimen": inputs["specimen"], "group": inputs["group"],
-                            "image_id": dest.name, "previous": int(ref.n_fibers), "automatic": len(table),
-                            "delta": len(table)-int(ref.n_fibers), "changed_label_pixels": int(changed),
-                            "labels_added": len(current.index.difference(common)),
-                            "labels_lost": len(prev_table.index.difference(common)),
-                            "labels_with_changed_measurements": int(dif.sum()),
-                            "automatic_exclusions": len(reasons),
-                            "preview_width_px": meta["preview_size_wh"][0],
-                            "preview_height_px": meta["preview_size_wh"][1]})
+        del excluded, mask
+        inventory.append({"stain": stain, "specimen": inputs["specimen"], "group": inputs["group"],
+                          "image_id": dest.name, "automatic": len(table), "automatic_exclusions": len(reasons),
+                          "preview_width_px": meta["preview_size_wh"][0],
+                          "preview_height_px": meta["preview_size_wh"][1]})
         tables.append(table)
         print(f"Verified {stain} {dest.name}", flush=True)
-    results = pd.DataFrame(comparisons)
-    if set(baseline.index) != set(zip(results.stain, results.image_id)):
-        raise ValueError("Reference and fresh section inventories differ")
-    return pd.concat(tables, ignore_index=True), results
+    inventory = pd.DataFrame(inventory)
+    if inventory.groupby("stain").automatic.sum().to_dict() != settings("sam_publication")["reference_fibers"]:
+        raise ValueError("Verified automatic fiber totals differ from the study inventory")
+    return pd.concat(tables, ignore_index=True), inventory

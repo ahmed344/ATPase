@@ -6,6 +6,8 @@ import unittest
 import pandas as pd
 import yaml
 
+from atpase.storage import digest
+from atpase.sam_inputs import typing_settings
 from hierarchical_bayes.cohort import DEFAULT, FITS, TYPES, read_analysis
 from hierarchical_bayes.fitting import bind_run
 from hierarchical_bayes.model import prepare
@@ -24,9 +26,10 @@ class ParticipantSelectionTests(unittest.TestCase):
         self.cfg.update(study_config="study.yaml", participants=roster)
         self.config_path = root / "analysis.yaml"
         self.results = root / study["paths"]["results"]
-        self.native = self.results / study["paths"]["main"]["native"]
-        self.native.mkdir(parents=True)
-
+        self.primary = self.results / study["paths"]["main"]["cellpose_analysis"]
+        self.typing = self.results / study["paths"]["main"]["sam_typing"]
+        self.primary.mkdir(parents=True)
+        self.typing.mkdir()
         sections, fibers = [], []
         for person in study["specimens"]:
             slide = f"{person} Fast Myo"
@@ -36,11 +39,32 @@ class ParticipantSelectionTests(unittest.TestCase):
                 for label, fiber_type in enumerate(TYPES, start=1):
                     fibers.append(dict(image_id=ident, label=label, area_um2=30 * label,
                                        min_feret_um=3 * label, fiber_type=fiber_type))
-        pd.DataFrame(sections).to_csv(self.native / "sections.csv", index=False)
-        self.fibers = pd.DataFrame(fibers)
-        self.fiber_path = self.native / "typed_fibers.csv"
+        sections = pd.DataFrame(sections)
+        sections["specimen"] = sections.source_slide.str.split().str[0]
+        sections["group"] = sections.specimen.map({p: v[0] for p,v in study["specimens"].items()})
+        sections["stain"] = "Fast Myo"
+        sections.to_csv(self.primary / "sections.csv", index=False)
+        self.fibers = pd.DataFrame(fibers).merge(sections[["image_id","stain","group","specimen"]], on="image_id")
+        self.fiber_path = self.typing / "typed_fibers.csv"
+        self.fibers.drop(columns="fiber_type").to_csv(self.primary / "fibers.csv", index=False)
+        proof = {f: digest(self.primary / f) for f in ("sections.csv", "fibers.csv")}
+        self.record = {"settings": typing_settings(study), "primary_sha256": proof.copy(), "sections": {}}
+        for ident in sections.image_id:
+            hashes = {k: "example" for k in ("fibers.ome.tif", "measurements.csv", "section.json")}
+            proof.update({f"images/Fast_Myo/{ident}/{k}": v for k,v in hashes.items()})
+            self.record["sections"][ident] = {"sha256": hashes}
+        (self.primary / "verification.json").write_text(json.dumps({"primary_sha256": proof}))
+        study["sam_publication"]["reference_sections"]["Fast Myo"] = len(sections)
+        study["sam_publication"]["reference_fibers"]["Fast Myo"] = len(self.fibers)
+        (root / "study.yaml").write_text(yaml.safe_dump(study, sort_keys=False))
+        self.save_calls()
+
+    def save_calls(self):
+        self.fibers["unresolved_reason"] = self.fibers.fiber_type.map(
+            {"type_1": "", "type_2": "", "unresolved": "sparse_neighbors"})
         self.fibers.to_csv(self.fiber_path, index=False)
-        (self.native / "completed.json").write_text(json.dumps({"sections": len(sections), "accepted": len(fibers)}))
+        self.record["typed_fibers_sha256"] = digest(self.fiber_path)
+        (self.typing / "provenance.json").write_text(json.dumps(self.record))
 
     def read(self):
         self.config_path.write_text(yaml.safe_dump(self.cfg))
@@ -114,12 +138,23 @@ class ParticipantSelectionTests(unittest.TestCase):
         # Only C1 and C3 contribute type 2 to the full control group.
         mask = self.fibers.image_id.str.startswith("C2 ") & (self.fibers.fiber_type == "type_2")
         self.fibers.loc[mask, "fiber_type"] = "unresolved"
-        self.fibers.to_csv(self.fiber_path, index=False)
+        self.save_calls()
         self.read()
         self.cfg["participants"]["controls"].remove("C3")
         with self.assertRaisesRegex(ValueError, "typed requires at least two"):
             self.read()
         self.fibers.loc[self.fibers.image_id.str.startswith("C3 "), "area_um2"] = 0
-        self.fibers.to_csv(self.fiber_path, index=False)
-        with self.assertRaisesRegex(ValueError, "positive and finite"):
+        self.save_calls()
+        with self.assertRaisesRegex(ValueError, "calibrated measurements"):
+            self.read()
+
+
+    def test_detect_changed_primary_table_or_typing_settings(self):
+        self.record["settings"]["typing"]["radius_um"] = 123
+        self.save_calls()
+        with self.assertRaisesRegex(ValueError, "Typing settings"):
+            self.read()
+        with (self.primary / "fibers.csv").open("a") as out:
+            out.write("\n")
+        with self.assertRaisesRegex(ValueError, "Checksum differs"):
             self.read()

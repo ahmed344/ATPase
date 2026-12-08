@@ -24,21 +24,24 @@ python cropping.py data/ASCC3_patients/Raw data/ASCC3_patients/Processed_new
 
 ## Pipeline layout and configuration
 
-- Use the repository's `config.yaml` for study paths and tunable scientific and runtime parameters. Include units and the purpose of new settings there. Resolve paths through `atpase.config` and pass the active configuration to worker processes and replay commands.
-- Place shared segmentation, calibrated measurement, typing and review logic in `atpase/`. The main commands are `cropping.py`, `analyze_fast_myo.py`, `type_fast_myo.py`, `color_fast_myo.py` and `native_myo_cohort.py`. Put pilot runs and parameter searches in `experiments/` and invoke them with `python -m experiments.<module>`.
-- Store cohort outputs, including earlier baselines and color review, under `results/main/` in the mounted study. Store C1 pilots, search checkpoints and reserved reference marks under `results/experiments/`. Use `python -m atpase.migrate_results` when upgrading an existing dataset. Preserve reviewed geometry, mask label identity, historical settings and source calibration.
-- Put tests in `tests/` and run `python -m unittest discover -s tests -v` from the repository root. With the reviewed dataset mounted, `python -m tests.verify_study` also compares a fresh C1 replay to the saved pilot and verifies the published native cohort and its search references.
+- Use the repository’s `config.yaml` for study paths, calibrated parameters and runtime budgets. Document units and purpose there. Resolve paths through `atpase.config` and pass the active configuration to worker processes.
+- Use Cellpose-SAM for fiber segmentation in both stains. Run `python analyze_cellpose_sam.py` for automatic masks, measurements and review panels. Use its `review` and `verify` actions for signed secondary decisions and publication checks. Keep shared processing in `atpase/`.
+- Use the primary automatic masks in `results/main/Cellpose_SAM_analysis/` for statistical analysis. Preserve section identity, sparse labels, calibration and source hashes. Each mask label identifies one fiber within its section and stain.
+- Run `python type_fast_myo.py` to apply the local blue-minus-red classifier to the registered level-2 Fast Myo stain. Follow the documented fast-myosin interpretation of locally light type 1 and locally dark type 2. Preserve each unresolved row and its reason. Typing outputs belong in `results/main/Cellpose_SAM_fast_myo_typing/`.
+- Run `python -m experiments.cellpose_sam search` and `evaluate` for SAM development and held-out evaluation. New experiments write to `results/experiments/Cellpose_SAM_development/`. Read the locked references and frozen parameters from the historical SAM experiment and C1 reference directories.
+- Keep the paired comparison in `results/main/Cellpose_SAM/`, the earlier morphology and posterior draws in `results/main/Fast_Myo_*/`, and the original pilots, trials and reference marks in `results/experiments/{Cellpose_SAM,Fast_Myo_*}/`.
+- Run `python -m unittest discover -s tests -v` from the repository root. With the published study mounted, `python -m tests.verify_study` checks the automatic and reviewed masks, calibration, sparse labels, hashes, typing coverage and selected cohort.
 
 ## Hierarchical Bayesian analysis
 
-Use the published native Fast Myo fiber measurements for cross-sectional area (µm²) and minimum Feret diameter (µm). Each fiber is an observation within a section crop, and each section belongs to one person. People provide the biological replication for the patient–control comparison. Include unresolved type calls in the all-fiber analysis. For the typed analysis, compare patients with controls within type 1 and type 2 and estimate the group-by-type interaction.
+Use the verified primary SAM measurements for cross-sectional area (µm²) and minimum Feret diameter (µm). Validate all 110,870 Fast Myo fibers across 13 sections before applying the participant filter. The configured comparison uses P1, P2, P3 and P10 versus C1 and C2, comprising 90,331 fibers in 11 sections. People provide biological replication, with fibers nested in sections and sections nested in people. Include unresolved calls in the all-fiber models. For resolved types, estimate the within-type patient–control contrasts and the group-by-type interaction.
 
-Set priors, sampling settings and diagnostic thresholds in `hierarchical_bayes/config.yaml`. The analysis reads study paths, specimen groups and colors, and CPU and memory budgets from the root `config.yaml` through `atpase.config`.
+Use `hierarchical_bayes/config.yaml` for priors, sampling schedules, retries, diagnostic thresholds and the participant roster. The analysis reads study paths, specimen groups and colors, and CPU and memory budgets from the root configuration.
 
 | Command from the repository root | Use |
 |---|---|
-| `python -m hierarchical_bayes validate` | Check the fiber measurements, section counts and specimen assignments against the published cohort. |
-| `python -m hierarchical_bayes run` | Fit the four models or resume compatible saved attempts, then publish the figures and report. |
-| `python -m hierarchical_bayes plot` | Regenerate figures and the report from saved posterior draws. Use this for visualization-only changes. |
+| `python -m hierarchical_bayes validate` | Check full-cohort input integrity, then print the selected roster and counts. |
+| `python -m hierarchical_bayes run` | Fit or resume compatible attempts and publish the draws, contrasts, figures and report. |
+| `python -m hierarchical_bayes plot` | Regenerate the figures and report from saved draws. |
 
-Open `results/main/Fast_Myo_hierarchical_bayes/report.html` under the mounted study. Review the plots in its `figures/diagnostics/` directory. R-hat, effective sample sizes, traces and rank plots assess chain agreement and sampling quality. Observed versus replicated distributions and per-person quantiles assess how well the model reproduces fiber measurements. Record run-specific findings and persistent predictive mismatches in the report.
+Open `results/main/Cellpose_SAM_Fast_Myo_hierarchical_bayes_subset_73bdeb48ea3a/report.html` under the mounted study. Inspect R-hat, effective sample sizes, divergences, traces and rank plots. Compare observed distributions and per-person quantiles with posterior replications, and record persistent discrepancies in the report.

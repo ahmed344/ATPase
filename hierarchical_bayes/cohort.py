@@ -9,6 +9,7 @@ import pandas as pd
 import yaml
 
 from atpase.config import load_config
+from atpase.sam_inputs import fast_myo_tables, typing_settings, verified_csv
 
 DEFAULT = Path(__file__).with_name("config.yaml")
 METRICS = {"area_um2": ("Cross-sectional area", "µm²"), "min_feret_um": ("Minimum Feret diameter", "µm")}
@@ -103,21 +104,50 @@ def read_analysis(filename=DEFAULT):
     study = load_config(filename.parent / cfg["study_config"])
     source = study.path(cfg["input"])
     output = (study.path("results") / cfg["output"]).resolve()
-    files = [source / name for name in ("typed_fibers.csv", "sections.csv", "completed.json")]
-    fibers = pd.read_csv(files[0], usecols=["image_id", "label", "fiber_type", *METRICS])
-    sections = pd.read_csv(files[1])
-    completed = json.loads(files[2].read_text())
-    if len(fibers) != completed["accepted"] or len(sections) != completed["sections"]:
-        raise ValueError("Input tables disagree with the published completion record")
+    typing = study.path(cfg["typing_input"])
+    sections, primary, proof, verification_hash = fast_myo_tables(source, study.values["sam_publication"])
+    provenance_bytes = (typing / "provenance.json").read_bytes()
+    provenance = json.loads(provenance_bytes)
+    for name in ("sections.csv", "fibers.csv"):
+        if provenance["primary_sha256"][name] != proof[name]:
+            raise ValueError(f"Typing used different published measurements: {name}")
+    if provenance["settings"] != typing_settings(study.values):
+        raise ValueError("Typing settings differ from the study configuration")
+    if set(provenance["sections"]) != set(sections.image_id):
+        raise ValueError("Typing provenance and primary section inventory differ")
+    for ident, record in provenance["sections"].items():
+        for name in ("section.json", "fibers.ome.tif", "measurements.csv"):
+            if record["sha256"][name] != proof[f"images/Fast_Myo/{ident}/{name}"]:
+                raise ValueError(f"Typing used different section inputs: {ident}/{name}")
+    keys = ["image_id", "label"]
+    calls = verified_csv(typing / "typed_fibers.csv", provenance["typed_fibers_sha256"], keep_default_na=False,
+                         usecols=[*keys, *METRICS, "fiber_type", "unresolved_reason"])
+    if (calls.fiber_type.eq("unresolved") != calls.unresolved_reason.ne("")).any():
+        raise ValueError("Unresolved calls require a reason")
+    primary = primary.set_index(keys, verify_integrity=True).sort_index()
+    calls = calls.set_index(keys, verify_integrity=True).sort_index()
+    if not primary[list(METRICS)].equals(calls[list(METRICS)]):
+        raise ValueError("Typing labels or calibrated measurements differ from primary SAM fibers")
+    fibers = primary[list(METRICS)].join(calls.fiber_type).reset_index()
+    sections[["source_slide", "crop"]] = sections.image_id.str.rsplit("__", n=1, expand=True)
+    sections["crop"] += ".ome.tiff"
     registry = study.values["specimens"]
+    expected_person = sections.source_slide.str.split().str[0]
+    expected_group = expected_person.map({p: g for p, (g, _) in registry.items()})
+    assignment = sections.set_index("image_id")
+    fiber_sections = primary.index.get_level_values("image_id")
+    if (not sections.specimen.equals(expected_person) or not sections.group.equals(expected_group)
+            or not np.array_equal(primary.specimen, fiber_sections.map(assignment.specimen))
+            or not np.array_equal(primary.group, fiber_sections.map(assignment.group))):
+        raise ValueError("Published SAM specimen or group differs from the study roster")
     fibers, coverage = validate_frames(fibers, sections, registry)
     specimens = selected_specimens(cfg, registry)
     if specimens.keys() != registry.keys():
         fibers = fibers.loc[fibers.person.isin(specimens)].reset_index(drop=True)
         coverage = coverage.loc[coverage.person.isin(specimens)].reset_index(drop=True)
         grouped_ids = sorted((group, person) for person, (group, _) in specimens.items())
-        digest = hashlib.sha256(json.dumps(grouped_ids).encode()).hexdigest()[:12]
-        output = output.with_name(f"{output.name}_subset_{digest}")
+        roster_digest = hashlib.sha256(json.dumps(grouped_ids).encode()).hexdigest()[:12]
+        output = output.with_name(f"{output.name}_subset_{roster_digest}")
     missing = specimens.keys() - set(coverage.person)
     if missing:
         raise ValueError(f"No accepted fibers for selected participants: {', '.join(sorted(missing))}")
@@ -128,13 +158,14 @@ def read_analysis(filename=DEFAULT):
         if len(counts) != (4 if mode == "typed" else 2) or (counts < 2).any():
             raise ValueError(f"{mode} requires at least two contributing people per group"
                              + (" within each resolved fiber type" if mode == "typed" else ""))
-    # The specimen mapping already records exactly who entered the fit and their groups.
-    # Using it for run identity also matches full-cohort records saved before list selection.
     fit_config = {key: value for key, value in cfg.items() if key != "participants"}
-    effective = dict(analysis=fit_config, specimens=specimens, native=str(source), output=str(output),
+    effective = dict(analysis=fit_config, specimens=specimens, primary=str(source), typing=str(typing),
+                     typing_settings=provenance["settings"], output=str(output),
                      study_config=str(study.filename), cpu_limit=study.values["runtime"]["cpu_limit"],
                      memory_gb=study.values["runtime"]["memory_gb"],
-                     sha256={p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in files})
+                     sha256={**provenance["primary_sha256"], "typed_fibers.csv": provenance["typed_fibers_sha256"],
+                             "provenance.json": hashlib.sha256(provenance_bytes).hexdigest(),
+                             "verification.json": verification_hash})
     # Keep display colors independent of the settings bound to the saved posterior.
     overrides = study.values.get("superplot_colors", {})
     superplot_colors = {person: overrides.get(person, color) for person, (_, color) in specimens.items()}
