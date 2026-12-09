@@ -86,15 +86,6 @@ def tiled(rgb, scales, infer, check_time=lambda: None, workers=1):
     wcore, hcore = (max(1, round(cfg["core_um"] / p)) for p in scales)
     hx, hy = (max(1, round(cfg["halo_um"] / p)) for p in scales)
     h, w = rgb.shape[:2]
-    result = np.zeros((h, w), np.uint32)
-    parent = [0]
-
-    def root(k):
-        while parent[k] != k:
-            parent[k] = parent[parent[k]]
-            k = parent[k]
-        return k
-
     def tile(origin):
         x, y = origin
         check_time()
@@ -106,11 +97,31 @@ def tiled(rgb, scales, infer, check_time=lambda: None, workers=1):
         return x, y, x1, y1, l, t, labels
 
     origins = ((x, y) for y in range(0, h, hcore) for x in range(0, w, wcore))
-    for x, y, x1, y1, l, t, labels in ordered_tiles(origins, tile, workers):
+    return stitch_tiles((h, w), ordered_tiles(origins, tile, workers), cfg["duplicate_iou"])
+
+
+def stitch_tiles(shape, tiles, duplicate_iou, audit=None):
+    """Reconcile native raster cores by mutual-best instance overlap in their halos."""
+    h, w = shape
+    result = np.zeros((h, w), np.uint32)
+    parent = [0]
+
+    def root(k):
+        while parent[k] != k:
+            parent[k] = parent[parent[k]]
+            k = parent[k]
+        return k
+
+    for x, y, x1, y1, l, t, labels in tiles:
         if labels is None:
             continue
         core = labels[y - t : y1 - t, x - l : x1 - l]
-        present = np.unique(core)
+        if audit is not None:
+            ids, offsets = np.unique(core, return_index=True)
+            core_offsets = dict(zip(ids, offsets))
+            present = ids
+        else:
+            present = np.unique(core)
         present = present[present > 0]
         lut = np.zeros(int(labels.max()) + 1, np.uint32)
         first = len(parent)
@@ -121,12 +132,24 @@ def tiled(rgb, scales, infer, check_time=lambda: None, workers=1):
                 continue
             previous = result[ys, xs]
             overlap = labels[ys.start - t : ys.stop - t, xs.start - l : xs.stop - l]
-            for a, c in seam_pairs(previous, overlap, cfg["duplicate_iou"]):
+            if audit is not None:
+                old_ids, offsets = np.unique(previous, return_index=True)
+                previous_offsets = dict(zip(old_ids, offsets))
+            for a, c in seam_pairs(previous, overlap, duplicate_iou):
                 if lut[c]:
                     p, q = root(a), root(lut[c])
                     parent[max(p, q)] = min(p, q)
+                    if audit is not None:
+                        py, px = divmod(int(previous_offsets[a]), previous.shape[1])
+                        cy, cx = divmod(int(core_offsets[c]), core.shape[1])
+                        audit.append((a, int(lut[c]), xs.start+px, ys.start+py, x+cx, y+cy))
         result[y:y1, x:x1] = lut[core]
     roots = np.array([root(i) for i in range(len(parent))], np.uint32)
+    if audit is not None:
+        for i, (a, b, px, py, cx, cy) in enumerate(audit):
+            if roots[a] != roots[b]:
+                raise ValueError("Duplicate seam labels were not reconciled")
+            audit[i] = (int(roots[a]), px, py, cx, cy)
     for y in range(0, h, 512):
         result[y : y + 512] = roots[result[y : y + 512]]
     return result

@@ -17,7 +17,7 @@ Run the commands below from the repository root in the project dev container or 
 | `python -m hierarchical_bayes run` | Fit or resume all four models and publish posterior draws, contrasts, diagnostic figures and the HTML report. |
 | `python -m hierarchical_bayes plot` | Regenerate figures, contrasts and the report from the saved SAM draws. |
 
-The root [study configuration](config.yaml) defines paths, stain-specific parameters, the specimen registry and CPU and memory budgets. Cropping, SAM morphology, typing and experiment commands accept `--config PATH`. The Bayesian commands accept their own [analysis configuration](hierarchical_bayes/config.yaml), which points to the study configuration. Choose a fresh destination for a changed segmentation run. CUDA and the frozen model environment are required for new inference.
+The root [study configuration](config.yaml) defines paths, stain-specific parameters, the specimen registry and CPU and memory budgets. Cropping, SAM morphology, typing and experiment commands accept `--config PATH`. The Bayesian commands accept their own [analysis configuration](hierarchical_bayes/config.yaml), which points to the study configuration. Choose a fresh destination for a changed segmentation run. New Cellpose-SAM inference requires CUDA and its frozen model environment.
 
 ## Masks, measurements and typing
 
@@ -56,6 +56,65 @@ python -m experiments.cellpose_sam evaluate --published
 ```
 
 New searches and evaluation tables are under `results/experiments/Cellpose_SAM_development/`. The locked raw-stain annotations and original stain-specific frozen settings are read from `results/experiments/Cellpose_SAM/`. The Fast Myo development landmarks come from `Fast_Myo_C1_pilot/review/`, with outlines and reserved fields in `Fast_Myo_native_search/` alongside that pilot.
+
+## H&E nuclear detection pilot
+
+The pilot compares QuPath watershed with the pretrained StarDist `2D_versatile_he` model across 14 native H&E sections. The outputs and blinded visual reference live in `results/experiments/HE_nuclei_detection/`. The [report](data/ASCC3_patients/results/experiments/HE_nuclei_detection/report.html) links the 28 calibrated instance masks, paired section overlays, field-level annotations and participant scores. [MyoPath watershed settings](https://github.com/Hirriririir/MyoPath/blob/main/MyoPath2_segment.groovy) · [MyoQuant StarDist settings](https://github.com/lambda-science/MyoQuant/blob/main/src/myoquant/common_func.py)
+
+The pilot was inconclusive. At 3 µm, tuned watershed led on mean held-out participant F1 (0.785 versus 0.760). Watershed led in P1 and P2, and StarDist led in C2 and C3. The prespecified rule required wins in three of four participants. P1 showed the largest difference, with 98 false positives and 29 misses for watershed versus 168 and 45 for StarDist. At a 2 µm tolerance, StarDist led by 0.005 mean F1. The blinded reference used an eight-native-pixel center grid, about 1.84 µm.
+
+Run the coordinator in the fiber environment. Install the two detectors separately. The Linux archive used here has SHA-256 `19ec6d821678c99b943a61852d05c88a770b9fbc48bb09cd0209742a00015ee6`. Extract its `QuPath` directory under `.he-nuclei-tools/`, or set `he_nuclei.qupath` to the extracted launcher. The first StarDist invocation retrieves its pretrained weights. The freeze records the model, weights, script and plugin identities. [QuPath 0.6.0 Linux archive](https://github.com/qupath/qupath/releases/download/v0.6.0/QuPath-v0.6.0-Linux.tar.xz)
+
+```bash
+uv venv .venv-he-stardist --python /usr/bin/python3
+uv pip install --python .venv-he-stardist/bin/python -r .devcontainer/he-nuclei-requirements.txt
+python -m experiments.he_nuclei prepare
+python -m experiments.he_nuclei tune
+python -m experiments.he_nuclei infer
+python -m experiments.he_nuclei evaluate
+python -m experiments.he_nuclei verify
+```
+
+`prepare` verifies primary source, mask and sparse fiber labels, then selects eight 160 µm fields per section. The 12 µm guards are part of the anonymized PNGs. For a fresh reading, provide one JSON Lines record per blind PNG to `prepare --marks FILE`, including explicit empty readings. The mounted run supplies these records in `visual_annotations.jsonl`. Each record has `id`, `image_sha256`, `reader` (“AI visual annotation”), `empty` and `marks`. Each mark has native field-local `x` and `y`, a `status` of `D` (definite) or `U` (uncertain), and optional short-axis endpoints `axis_xy`. Supply only the anonymous RGB fields to the reader. The annotation lock binds every decision to the exact field and image checksum.
+
+`tune` and `infer` accept `--method watershed` or `--method stardist`. Both methods must be frozen before whole-section inference. Development uses C1, P3 and P10. C2, C3, P1 and P2 supply the held-out comparison. Completed search trials and whole-section products can be resumed. Input hashes, the search grids, calibrated tile dimensions, participant split and runtime budgets are recorded in the root configuration or the resulting manifests.
+
+Each section table contains every detected profile. Coordinates refer to pixel centers in the level-0 crop and the source slide. Instance labels are local to a detector and section. Scoring uses centers inside primary fibers larger than 200 µm² and centers within 3 µm outside those outlines. Overlapping exterior bands count once and have a blank fiber label. The reported endpoint is detection of individual nuclear profiles. Nuclear position classification requires separate validation.
+
+## StarDist optimization on readable H&E tissue
+
+Run `python -m experiments.stardist_optimization run` from the repository root in the fiber environment. The coordinator starts the pilot’s isolated StarDist interpreter for inference. The command resumes the experiment in `results/experiments/HE_StarDist_readable/`. The report is `evaluation/report.html`. Use `--config PATH` to select another configured destination.
+
+The 225-setting development grid crosses three normalization methods, five working pixel sizes, five probability thresholds and three NMS thresholds. Each section supplies its own readable-tissue percentile estimates. Development fields use full inference tiles with the same halo, rescaling, network and instance stitching as the section export. Six axis-wise half steps refine the grid winner. The freeze ranks configurations by mean participant F1 at 3 µm, then by the number of false positives and inference time.
+
+| Action after `python -m experiments.stardist_optimization` | Output or decision |
+|---|---|
+| `prepare` | Generate anonymous overviews and native patches in `defect_review/blind/`. Inspect sustained dark areas with the nuclear marks and detector outputs hidden. |
+| `fields --defect-decisions FILE` | Freeze all 14 registered defect masks and overlays, then select 64 disjoint, stratified, guarded evaluation fields. The JSON file maps each anonymous section to its `overview_sha256`, `overview_note` and numbered `patches`. Each patch has its `sha256`, a `retain` or `exclude` decision and a reason. Optional `polygons` contain native section vertices in `xy` and a reason. |
+| `fields --marks FILE` | Lock the fresh anonymous center annotations. Use the pilot's JSON Lines format and native field-local coordinates, including the guard. |
+| `tune`, then `infer` | Search on C1, P3 and P10, freeze one detector and export all 14 native instance masks with per-label measurements and exclusions. |
+| `rereads` | Generate anonymous native crops for every apparent FP and FN across scored arms and tolerances, mixed with matched nuclei and random eligible tissue centers. The target lies at the center of the image. Give the reader only `rereads/blind/`. |
+| `rereads --reread-decisions FILE` | Freeze one visual call per crop. The JSON object maps each anonymous ID to its image `sha256`, a `call` of `nucleus`, `absent` or `unresolved`, and a reason. A nucleus also has its observed crop-local `center` in x, y order. |
+| `evaluate`, then `verify` | Publish the comparison and independently replay scoring from the registered masks. |
+
+The mounted experiment uses `defect_decisions.json`, `fresh_marks.jsonl` and `reread_decisions.json` in its output root. A new review can reuse these records when the image hashes match. The primary comparison uses the 64 fresh fields in C2, C3, P1 and P2. The [optimization report](data/ASCC3_patients/results/experiments/HE_StarDist_readable/evaluation/report.html) shows the original evaluation fields and the 2 and 4 µm sensitivities separately. Whole-section labels retain all detections. Eligibility and dark-defect exclusions are determined by the center, with scoring area measured on the native eligible pixel grid. The report links to every excluded mask label from both detectors, the classified discrepancies and the blinded reread decisions.
+
+## H&E nuclear internalization
+
+Run the following commands in the fiber environment. The mounted study includes the signed fiber review, frozen StarDist masks, native QC decisions and score-hidden position audit.
+
+```bash
+python -m atpase.he_nuclear_internalization run
+python -m atpase.he_nuclear_internalization verify
+```
+
+The analysis starts with 80,929 primary H&E fibers larger than 200 µm². Each nuclear label is clipped to every fiber it overlaps on the registered native grid. A centroid-to-nucleus distance at most 75% of the centroid-to-boundary distance counts as internalized. Shared detections retain both fiber assignments. Position tables use crop-local level-0 pixel coordinates with the first pixel center at (0.5, 0.5). The section and participant tables give the numbers of positive, negative, indeterminate and excluded fibers and the separate nuclear-overlap denominator. The report opens with the reviewed sections and links to the masks, exclusion evidence, measurements and native audit examples. [Study report](data/ASCC3_patients/results/main/HE_StarDist_nuclear_internalization/publication/report.html) · [MyoQuant H&E implementation](https://github.com/lambda-science/MyoQuant/blob/main/src/myoquant/HE_analysis.py)
+
+For a fresh build, set `paths.main.he_nuclear_internalization` to an empty destination in a copy of the study configuration. Pass `--config PATH` to each command. Run `prepare-review` to generate anonymous overviews and three-row fields showing raw H&E, fiber outlines and nuclear outlines. The mounted `qc_decisions.json` can be reused for identical review images. For new readings, key each record by anonymous section ID, bind its `files` to the image hashes in the review manifest, and record the reviewer, note, native-coordinate polygons and object decisions. Each polygon has `xy` vertices and a reason. Each object has a kind (`fiber` or `nucleus`), a native `xy` point inside the label and a reason. An empty list records an inspected section with no additional exclusions of that kind.
+
+Run `freeze` to combine these readings with the prior verified defect and label decisions. Run `prepare-audit` to measure the sections and create the anonymous raw/overlay pairs under `audit/`. In `audit_decisions.json`, record the manifest binding, reviewer and a `calls` mapping from image ID to `internalized`, `peripheral`, `zero nuclei` or `unresolved`. The mounted readings can be reused when the image hashes match. Run `run` to publish the report, then `verify` to rebuild the defect masks, exclusion tables, fiber geometry, position measurements and summaries against the registered source data.
+
+After testing 231 configurations, the search retained the original tile normalization, 0.22 µm/pixel scale, 0.45 probability threshold and 0.35 NMS threshold. On the fresh fields at 3 µm, mean participant F1 was 0.87557 on original tissue and 0.87576 for both runs on readable tissue. Masking removed one scored false positive in P2. Of 379 apparent false positives on fresh readable tissue, blinded AI rereading identified 125 spurious objects, 4 duplicates, 11 localization errors and 113 overlooked reference nuclei. The remaining 126 were unresolved.
 
 ## Archives and verification
 

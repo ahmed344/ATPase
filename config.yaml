@@ -5,6 +5,7 @@ paths:  # Locate study inputs and outputs relative to the configured roots.
   crop_output: Processed_new  # Directory under the study root where cropping writes new OME-TIFF pyramids.
   results: results  # Directory under the study root that contains the main and experimental runs.
   main:
+    he_nuclear_internalization: main/HE_StarDist_nuclear_internalization  # Registered H&E position measurements and blinded QC.
     sam_before_he_small_review: main/Cellpose_SAM_analysis_before_HE_small_profile_review  # Frozen 93,322-profile publication and previous signed decisions.
     sam_he_review_stage: main/Cellpose_SAM_analysis_HE_review_stage  # Staged successor for verification before promotion.
     sam_before_he_cleanup: main/Cellpose_SAM_analysis_before_HE_cleanup  # Verified publication used to bind earlier Fast Myo typing and draws.
@@ -12,6 +13,8 @@ paths:  # Locate study inputs and outputs relative to the configured roots.
     cellpose_analysis: main/Cellpose_SAM_analysis  # Primary automatic masks, measurements and separate visual review.
     sam_typing: main/Cellpose_SAM_fast_myo_typing  # Local stain calls for primary automatic SAM profiles.
   experiments:
+    stardist_optimization: experiments/HE_StarDist_readable  # Dark-defect review, fresh fields and paired detector comparison.
+    he_nuclei: experiments/HE_nuclei_detection  # Blinded reference, searches, native nuclear masks and report.
     sam_reference: experiments/Cellpose_SAM  # Read-only locked annotations and frozen settings.
     fast_myo_marks: experiments/Fast_Myo_C1_pilot/review  # Historical C1 development landmarks.
     fast_myo_outlines: experiments/Fast_Myo_native_search  # Historical development outlines and reserved marks.
@@ -120,6 +123,70 @@ cellpose_sam:
   duplicate_iou: 0.45  # Minimum overlap in the shared tile context for duplicate labels.
   glass_green: 225  # Skip inference only when every green pixel in a padded tile exceeds this value.
   budget_hours: 9  # Wall-clock hours available for development search per invocation.
+
+he_nuclei:
+  development: [C1, P3, P10]
+  evaluation: [C2, C3, P1, P2]
+  seed: 941007  # Reproducible stratified field selection and anonymous field IDs.
+  area_um2: 200  # Strict lower bound on primary fiber area.
+  eligible_count: 80929
+  c3_count: 4282
+  exterior_um: 3  # Maximum physical distance to an eligible outline.
+  field_um: 160  # Square scoring field, before rounding to native pixels.
+  guard_um: 12  # Additional marked border on each side.
+  fields_per_section: 8  # Four intensity quartiles crossed with two fiber-size strata.
+  sampling_level: 4  # Source pyramid level for field-intensity stratification only.
+  visual_marks: visual_annotations.jsonl  # Direct blinded AI readings under the experiment root.
+  qupath: .he-nuclei-tools/QuPath/bin/QuPath
+  stardist_python: .venv-he-stardist/bin/python
+  match_um: 3  # Primary one-to-one matching tolerance.
+  sensitivity_um: [2, 4]
+  feret_um: [15, 20, 30]  # Left-inclusive minimum-Feret bands.
+  winner_delta: 0.02  # Required absolute mean held-out participant F1 difference.
+  winner_people: 3
+  core_um: 450  # Full-section tile interior.
+  halo_um: 24  # Extra context for seam reconciliation.
+  seam_iou: 0.35  # Minimum shared-area IoU for merging seam labels.
+  budget_hours: 9  # Resumable wall-clock block per method.
+  watershed:
+    # Hematoxylin OD threshold, Gaussian sigma (µm), nuclear minimum area (µm²)
+    # and background radius (µm). Refine by the listed steps within the bounds.
+    # The published QuPath adapter fixes maximum area at 500 µm², median radius
+    # and cell expansion at 0 µm, and samples at the native H&E pixel pitch.
+    baseline: {threshold: 0.4, sigma: 1.5, min_area: 10, background: 8}
+    grid: {threshold: [0.12, 0.28, 0.44], sigma: [0.7, 1.2, 1.7], min_area: [4, 8, 12]}
+    steps: {threshold: 0.04, sigma: 0.2, min_area: 2, background: 2}
+    bounds: {threshold: [0.02, 1], sigma: [0.3, 4], min_area: [2, 50], background: [2, 32]}
+  stardist:
+    # Inference pitch is µm/pixel. Probability and overlap suppression (NMS)
+    # are unitless thresholds. Restore all masks to the original native grid.
+    # The published adapter normalizes RGB at the 1st and 99.8th percentiles.
+    baseline: {pitch: 0, probability: 0.5, nms: 0.4}  # Zero pitch means native resolution.
+    grid: {pitch: [0.22, 0.34, 0.46], probability: [0.25, 0.45, 0.65], nms: [0.25, 0.4, 0.55]}
+    steps: {pitch: 0.04, probability: 0.07, nms: 0.05}
+    bounds: {pitch: [0.14, 0.9], probability: [0.04, 0.96], nms: [0.1, 0.9]}
+
+stardist_optimization:
+  seed: 319044  # Anonymous review order and fresh stratified field selection.
+  defect_level: 3  # Calibrated source pyramid level for tissue and dark-patch screening.
+  median_um: 15  # Width of the local median optical-density neighborhood in µm.
+  dark_percentile: 99.5  # Within-section tissue OD percentile for candidate inspection.
+  min_patch_um2: 100  # Minimum contiguous median-dark area for inspection, in µm².
+  glass_luma: 218  # Brightness limit for tissue in 8-bit RGB luminance.
+  review_context_um: 12  # Native tissue context around each anonymous candidate.
+  reread_side_um: 26  # Side of native blinded dispute and control crops, in µm.
+  repeat_center_um: 1.25  # Merge radius for repeat visual sightings of a nucleus across nearby reread crops.
+  grid:  # Fixed development grid. Pitch is µm/pixel, probability and NMS are unitless.
+    normalization: [tile, pooled, channel]
+    pitch: [0.18, 0.22, 0.26, 0.30, 0.34]
+    probability: [0.25, 0.35, 0.45, 0.55, 0.65]
+    nms: [0.25, 0.35, 0.45]
+  refine_step: {pitch: 0.02, probability: 0.05, nms: 0.05}  # Half-grid axis steps around the development winner.
+
+he_nuclear_internalization:
+  threshold: 0.75  # Inclusive nucleus-to-boundary distance ratio for an internalized nucleus.
+  seed: 867423  # Anonymous QC ordering and stratified native-image audit sampling.
+  qc_window_um: 95  # Native field side at each position of the 3 by 3 systematic review grid.
 
 runtime:  # Set worker counts, polling intervals, and resource budgets for pipeline jobs.
   crop_write_workers: 8  # Maximum TIFF workers encoding tiles while writing each section crop.
