@@ -11,17 +11,22 @@ from PIL import Image, ImageDraw, ImageFont
 import tifffile
 
 from atpase.config import settings, study_path
+from atpase.tissues import image_id, slide_crops, tissue_names
 
 METRICS = {"area_um2": "Cross-sectional area (µm²)", "min_feret_um": "Minimum Feret diameter (µm)"}
 
 
-def image_id(path):
-    return path.parent.name + "__" + path.name.removesuffix(".ome.tiff")
-
-
 def short_id(image):
-    slide, crop = image.rsplit("__", 1)
-    return slide.split()[0] + " · " + crop
+    if isinstance(image, str) and "__" in image and not image.endswith(".ome.tiff"):
+        # Archived callers supply the coordinate identifier recorded in their tables.
+        slide, crop = image.rsplit("__", 1)
+        path = next((p for _, p in sections() if image_id(p) == image), None)
+        if path is None:
+            return slide.split()[0] + " · " + crop
+    else:
+        path = Path(image)
+    names = tissue_names(image_id(crop) for crop in slide_crops(path.parent))
+    return path.parent.name.split()[0] + " · " + names[image_id(path)]
 
 
 def pixel_sizes(tif, path):
@@ -104,6 +109,7 @@ def review_windows(rgb, scales):
 
 
 def image_views(rgb, labels, rejected, scales, ident, dest):
+    title = short_id(ident)
     windows = review_windows(rgb, scales)
     width = 1050
     h, w = labels.shape
@@ -118,7 +124,7 @@ def image_views(rgb, labels, rejected, scales, ident, dest):
     canvas = Image.new("RGB", (max(ow, 600),oh+38), "white")
     canvas.paste(Image.fromarray(small),(0,38))
     draw = ImageDraw.Draw(canvas)
-    draw.text((8,5), short_id(ident) + "   |   teal: measured   amber: excluded   boxes: review fields",
+    draw.text((8,5), title + "   |   teal: measured   amber: excluded   boxes: review fields",
               fill="black")
     for i,(x,y,side) in enumerate(windows,1):
         xx, yy = int(x*ratio), int(y*ratio)+38
@@ -133,7 +139,7 @@ def image_views(rgb, labels, rejected, scales, ident, dest):
     del full
     draw = ImageDraw.Draw(canvas)
     font = ImageFont.truetype(str(Path(matplotlib.get_data_path())/"fonts/ttf/DejaVuSans.ttf"), 24)
-    draw.text((10,12), short_id(ident) + "   |   Cyan: measured   Orange: excluded", font=font, fill="black")
+    draw.text((10,12), title + "   |   Cyan: measured   Orange: excluded", font=font, fill="black")
     for i,(x,y,side) in enumerate(windows,1):
         draw.rectangle((x,y+header,x+side,y+side+header),outline="white",width=2)
         draw.text((x+3,y+header+2),str(i),font=font,fill="white",stroke_width=1,stroke_fill="black")
@@ -142,7 +148,7 @@ def image_views(rgb, labels, rejected, scales, ident, dest):
     thumb = 330
     canvas = Image.new("RGB",(thumb*len(windows),2*thumb+62),"white")
     draw = ImageDraw.Draw(canvas)
-    draw.text((6,3),short_id(ident)+"   |   upper: source   lower: teal measured, amber excluded",fill="black")
+    draw.text((6,3),title+"   |   upper: source   lower: teal measured, amber excluded",fill="black")
     for i,(x,y,side) in enumerate(windows):
         box = np.s_[y:y+side,x:x+side]
         for row,arr in enumerate((rgb[box], outlined(rgb[box], labels[box], rejected[box]))):
@@ -181,12 +187,13 @@ def save_mask(path, array, scales):
                      compressionargs={'level': 1}, maxworkers=settings("runtime")["native_write_workers"], metadata=metadata)
 
 
-def sections():
+def sections(*, add_names=False):
     paths = []
-    for path in sorted(study_path("processed").glob("*/*/*.ome.tiff")):
-        folder = path.parents[1].name.lower()
-        if folder.endswith(("fast myo", " he")):
-            paths.append(("Fast Myo" if folder.endswith("fast myo") else "H&E", path))
+    for slide in sorted(study_path("processed").glob("*/*")):
+        folder = slide.parent.name.lower()
+        if slide.is_dir() and folder.endswith(("fast myo", " he")):
+            stain = "Fast Myo" if folder.endswith("fast myo") else "H&E"
+            paths.extend((stain, path) for path in slide_crops(slide, add_names=add_names))
     return paths
 
 

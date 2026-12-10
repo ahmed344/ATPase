@@ -6,13 +6,19 @@ from urllib.parse import unquote
 
 import numpy as np
 import pandas as pd
+from PIL import Image
 
 from atpase.config import config, parse_args, settings, study_path
 from atpase.images import image_id, read_level, read_mask
+from atpase.section_overviews import gallery_binding
+from atpase.sam_inputs import verify_hash
+from atpase.tissues import tissue_names
 from atpase.sam_analysis import folder, inventory
 from atpase.sam_publication import finish
 from atpase.storage import verify_links
+from hierarchical_bayes.central_prevalence import central_counts, central_design
 from hierarchical_bayes.cohort import read_analysis, select_fibers
+from hierarchical_bayes.nuclear_inputs import read_nuclear
 
 
 def verify_reviewed_overviews(root, crops):
@@ -63,6 +69,45 @@ def verify_typing_grid(root, crops):
         del sampled, rgb
 
 
+def verify_tissue_galleries(crops, analysis, nuclear):
+    for stain, key in (("Fast Myo", "sam_typing"), ("H&E", "he_nuclear_internalization")):
+        paths = [p for s, p in crops if s == stain]
+        names = tissue_names(map(image_id, paths))
+        root = study_path(key) / "overviews"
+        manifest = json.loads((root / "manifest.json").read_text())
+        if manifest["binding"] != gallery_binding(stain, analysis, nuclear, config()):
+            raise ValueError(f"{stain} gallery has different source data or rendering settings")
+        verify_links(root / "index.html")
+        expected = set()
+        for path in paths:
+            ident = image_id(path)
+            slide, coords = ident.rsplit("__", 1)
+            stem = f"{names[ident]}_{coords}"
+            if not path.samefile(path.with_name(stem + ".ome.tiff")):
+                raise ValueError(f"Tissue filename refers to the wrong crop: {ident}")
+            rgb, _, _ = read_level(path, settings("sam_publication")["display_level"])
+            h, w = rgb.shape[:2]
+            scale = min(1., 1050 / max(w, h))
+            for kind in (("outline", "filled", "rays") if stain == "H&E" else ("outline", "filled")):
+                for full in (False, True):
+                    image = root / slide / f"{stem}_overview{'_full' if full else ''}_{kind}.jpg"
+                    expected.add(image)
+                    with Image.open(image) as preview:
+                        preview.load()
+                        width = max(800, w) if full else max(600, round(w * scale))
+                        body_height = h if full else round(h * scale)
+                        if (preview.format != "JPEG" or abs(preview.width - width) > 1
+                                or not body_height < preview.height < body_height + 250):
+                            raise ValueError(f"Incorrect overview geometry: {image}")
+        if set(root.glob("*/*.jpg")) != expected:
+            raise ValueError(f"Incomplete or unexpected {stain} overviews in {root}")
+        files = {path.relative_to(root).as_posix() for path in expected} | {"index.html"}
+        if files != set(manifest["sha256"]):
+            raise ValueError(f"Incomplete {stain} gallery manifest")
+        for name, sha in manifest["sha256"].items():
+            verify_hash(root / name, sha)
+
+
 def main():
     root = study_path("cellpose_analysis")
     review = json.loads((root / "reviewed" / "verification.json").read_text())
@@ -84,6 +129,21 @@ def main():
     unresolved = fibers.fiber_type.eq("unresolved").sum()
     if resolved != 100_338 or unresolved != 5_576:
         raise ValueError(f"Unexpected typing counts: {resolved:,} resolved and {unresolved:,} unresolved")
+    nuclear = read_nuclear(analysis, study=config())
+    verify_tissue_galleries(crops, analysis, nuclear)
+    layout = nuclear.sections.groupby("participant").size().to_dict()
+    counts = nuclear.sections[["positive", "evaluable", "indeterminate"]].sum().tolist()
+    if (layout != {"C2": 3, "C3": 2, "P1": 1, "P10": 2, "P2": 2, "P3": 2}
+            or counts != [14_398, 62_465, 13_363] or nuclear.fibers.radial_eligible.sum() != 53_203
+            or nuclear.audit != (5, 14)):
+        raise ValueError("Selected H&E sections, outcome populations or blinded audit differ")
+    central = central_design(nuclear, analysis.config["nuclear"]["central_cutoff"])
+    sections, people = central_counts(central)
+    expected = {"C2": (71, 6695), "C3": (23, 3564), "P1": (198, 1863),
+                "P2": (1366, 12155), "P3": (104, 3496), "P10": (1399, 32433)}
+    if ({r.participant: (r.positive, r.evaluable) for r in people.itertuples()} != expected
+            or sections[["indeterminate", "qc_excluded"]].sum().tolist() != [15622, 357]):
+        raise ValueError("Central-nucleation counts differ from the verified cohort")
     run_base = analysis.config["output"].split("/")[-1]
     saved_runs = sorted(analysis.output.parent.glob(run_base + "_subset_*/effective_config.json"))
     if not {analysis.output.name, run_base + "_subset_73bdeb48ea3a"}.issubset(p.parent.name for p in saved_runs):
@@ -93,7 +153,9 @@ def main():
             raise ValueError(f"Bayesian input binding differs: {saved}")
         verify_links(saved.parent / "report.html")
     print(f"Verified both SAM stains and reviews, 110,870 Fast Myo typing rows and the "
-          f"{len(fibers):,}-fiber C2/C3 comparison.")
+          f"{len(fibers):,}-fiber C2/C3 comparison. Verified all 14 H&E nuclear sections, "
+          "the 12 selected sections and their outcome denominators, including 3,161 centrally nucleated fibers. "
+          "Verified all 136 tissue overview images and both galleries.")
 
 
 if __name__ == "__main__":

@@ -9,7 +9,7 @@ from scipy import ndimage as ndi
 import tifffile
 
 from atpase.images import (
-    METRICS, boundaries, image_id, image_views, read_level, read_mask, read_window, short_id,
+    METRICS, boundaries, image_views, read_level, read_mask, read_window, short_id,
 )
 from atpase.storage import digest, populate, write_json
 from atpase.config import settings
@@ -71,8 +71,8 @@ def make_panels(dest, path, stain):
         excluded = read_mask(dest / "excluded.ome.tif")[::ry, ::rx].copy()
         if rgb.shape[:2] != labels.shape or excluded.shape != labels.shape:
             raise ValueError(f"Display and native mask sampling grids differ: {path}")
-        ident = image_id(path)
-        windows = image_views(rgb, labels, excluded, scales, ident, stage)
+        title = short_id(path)
+        windows = image_views(rgb, labels, excluded, scales, path, stage)
         native_windows = [[x * rx, y * ry, size * rx, size * ry] for x, y, size in windows]
         table = pd.read_csv(dest / "measurements.csv")
         scopes = {}
@@ -85,13 +85,13 @@ def make_panels(dest, path, stain):
         boxes = ndi.find_objects(mask)
         for name in ("largest", "smallest"):
             ranked = table.sort_values(["area_um2", "label"], ascending=[name == "smallest", True]).head(count)
-            gallery(path, mask, boxes, ranked, f"{short_id(ident)} · {name}", stage / f"{name}.jpg")
+            gallery(path, mask, boxes, ranked, f"{title} · {name}", stage / f"{name}.jpg")
             for rank, k in enumerate(ranked.label, 1):
                 scopes.setdefault(k, []).append(f"{name}_{rank}")
         selected = table[table.label.isin(scopes)].copy()
         selected["selection"] = [" ".join(scopes[k]) for k in selected.label]
         selected.to_csv(stage / "review_targets.csv", index=False)
-        distributions(table, f"{stain} · {short_id(ident)}", stage / "distributions.png")
+        distributions(table, f"{stain} · {title}", stage / "distributions.png")
         with Image.open(stage / "overview_full.jpg") as preview:
             size = preview.size
         write_json(stage / "panels.json", {

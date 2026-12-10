@@ -6,19 +6,21 @@ import pandas as pd
 
 from .cohort import GROUPS, METRICS
 from .contrasts import STRATA
-from .figures import draw_group, save_figure, section_palette
+from atpase.tissues import tissue_names
+from .figures import annotation, draw_contrast, draw_group, morphology_parts, save_figure, section_palette
 
 
 def section_superplot(a, metric, stratum, style, rows, directory):
     name, unit = METRICS[metric]
     sub = a.fibers if stratum == "all" else a.fibers.loc[a.fibers.fiber_type == stratum]
     palette = section_palette(a)
+    names = tissue_names(a.coverage.image_id)
     low, high = np.log(a.fibers[metric].agg(["min", "max"]))
     edges = np.linspace(low - .04, high + .04, 280)
     ticks = [v * 10.**k for k in range(int(np.floor(low / np.log(10))), int(np.ceil(high / np.log(10))) + 1)
              for v in (1, 2, 5) if edges[0] <= np.log(v * 10.**k) <= edges[-1]]
     columns = int(rows.groupby("group").size().max())
-    fig = plt.figure(figsize=(3.25 * columns + 1, 10.4), facecolor="white")
+    fig = plt.figure(figsize=(4.5 * columns + 1, 10.4), facecolor="white")
     grid = fig.add_gridspec(len(GROUPS), columns, left=.08, right=.985, bottom=.155, top=.79,
                             wspace=.20, hspace=1.02)
     fig.text(.055, .949, name, fontsize=22, weight="bold")
@@ -41,14 +43,11 @@ def section_superplot(a, metric, stratum, style, rows, directory):
             ax.set_axisbelow(True)
             ax.text(0, 1.14, row.person, transform=ax.transAxes, weight="bold", fontsize=12)
             if row.status == "Estimated":
-                estimate = f"B vs A  {row.change_pct:+.1f}%"
-                detail = (f"95% HDI [{row.hdi_low_pct:+.1f}, {row.hdi_high_pct:+.1f}]%"
-                          f"   ·   pd {row.direction_probability_pct:.1f}%")
-                ax.text(1, 1.14, estimate, transform=ax.transAxes, ha="right", fontsize=10, weight="bold")
-                caption = estimate + "   " + detail
+                draw_contrast(ax, (0, 1.03), morphology_parts(row._asdict()))
+                caption = annotation(row._asdict())
             else:
-                detail = caption = row.status
-            ax.text(0, 1.035, detail, transform=ax.transAxes, fontsize=9)
+                caption = row.status
+                ax.text(0, 1.035, caption, transform=ax.transAxes, fontsize=10)
 
             data = sub.loc[sub.person == row.person]
             counts = data.image_id.value_counts()
@@ -66,9 +65,8 @@ def section_superplot(a, metric, stratum, style, rows, directory):
                     section_order.append(ident)
                 ax.plot([x - .065, x + .065], [-.043, -.043], transform=ax.get_xaxis_transform(),
                         color=palette[ident], lw=4, solid_capstyle="butt", clip_on=False, label=ident)
-                pos = (getattr(row, f"x_{label}_px"), getattr(row, f"y_{label}_px"))
                 median_text = f"{median:,.1f}" if count else "—"
-                tick_labels.append(f"{label.upper()}   ({pos[0]}, {pos[1]})\nn = {count:,}\nMedian {median_text}")
+                tick_labels.append(f"{names[ident]}\nn = {count:,}\nMedian {median_text}")
             if len(section_order) != len(counts):
                 raise ValueError(f"{row.person}: fibers from a section outside the comparison")
             panel_count = 0
@@ -85,9 +83,8 @@ def section_superplot(a, metric, stratum, style, rows, directory):
     encoding = ("Band widths show each section’s contribution to the pooled density." if style == "super_violin"
                 else "Each point represents one fiber, colored by section.")
     fig.text(.055, .056, encoding + " Circles mark participant medians. Triangles mark section medians.", fontsize=10)
-    fig.text(.055, .030, "Coordinates (x, y) give the crop origin in level-0 slide pixels. "
-             "B vs A compares the fitted medians. HDI = highest-density interval. "
-             "pd = probability of direction.", fontsize=10)
+    fig.text(.055, .030, "Δ compares fitted medians for Tissue-2 relative to Tissue-1. "
+             "Brackets give the 95% HDI. pd = probability of direction.", fontsize=10)
     path = save_figure(fig, directory / f"{style}s", f"{metric}_{stratum}_within_person_sections_{style}")
     for item in manifest:
         item["png"] = path.relative_to(directory.parent).as_posix()

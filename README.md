@@ -1,6 +1,6 @@
 # ASCC3 muscle fiber morphology
 
-Cellpose-SAM segments muscle fiber profiles in 13 Fast Myo and 14 H&E section crops. The primary publication contains calibrated automatic masks and measurements for both stains. The Bayesian comparison uses the Fast Myo profiles and their local stain classifications.
+Cellpose-SAM segments muscle fiber profiles in 13 Fast Myo and 14 H&E section crops. The Bayesian comparison uses the Fast Myo measurements and local stain classifications for morphology, and the verified H&E fiber–nucleus overlaps for nuclear internalization.
 
 Run the commands below from the repository root in the project dev container or the project’s Python environment. Paths beginning with `results/` are relative to the mounted study at `data/ASCC3_patients/`.
 
@@ -13,13 +13,18 @@ Run the commands below from the repository root in the project dev container or 
 | `python analyze_cellpose_sam.py review` | Apply the signed visual decisions to a secondary copy under `reviewed/`. |
 | `python analyze_cellpose_sam.py verify` | Check source and publication hashes, remeasure the native labels, and verify overlay registration, review decisions and report links. |
 | `python type_fast_myo.py` | Classify all accepted primary Fast Myo labels and publish `typed_fibers.csv` and `provenance.json` in `results/main/Cellpose_SAM_fast_myo_typing/`. Use `--jobs N` to process sections concurrently. |
-| `python -m hierarchical_bayes validate` | Verify typing coverage, calibrated measurements and section assignments across the full Fast Myo cohort, then print the selected participants and counts. |
-| `python -m hierarchical_bayes run` | Fit or resume all four models and publish posterior draws, contrasts, diagnostic figures and the HTML report. |
-| `python -m hierarchical_bayes plot` | Regenerate figures, contrasts and the report from the saved SAM draws. |
+| `python -m atpase.section_overviews` | After verifying typing and H&E positions, publish the outline, filled and H&E ray galleries and add tissue-named links beside the existing crops. |
+| `python -m hierarchical_bayes validate` | Verify all 13 Fast Myo and 14 H&E sections before reporting the selected participants and outcome denominators. |
+| `python -m hierarchical_bayes run` | Fit or resume the four Fast Myo morphology models and five H&E nuclear models and publish the linked reports. |
+| `python -m hierarchical_bayes plot` | Regenerate contrasts, participant estimates, predictive checks and figures from the saved draws. |
 
 The root [study configuration](config.yaml) defines paths, stain-specific parameters, the specimen registry and CPU and memory budgets. Cropping, SAM morphology, typing and experiment commands accept `--config PATH`. The Bayesian commands accept their own [analysis configuration](hierarchical_bayes/config.yaml), which points to the study configuration. Choose a fresh destination for a changed segmentation run. New Cellpose-SAM inference requires CUDA and its frozen model environment.
 
 ## Masks, measurements and typing
+
+Crop names follow `Tissue-N_x_y.ome.tiff`. Each slide starts at Tissue-1, ordered by the top edge of the crop and then its left edge in level-0 pixels. Participant and stain identify the slide in the figures. The primary tables retain the original coordinate-based image IDs for joins and verification.
+
+Each thumbnail opens the full section at the configured display resolution. H&E rays show every scored assignment below the internalization cutoff. White marks the boundary radius and yellow marks the distance to the clipped nucleus. [Fast Myo fiber-type gallery](data/ASCC3_patients/results/main/Cellpose_SAM_fast_myo_typing/overviews/index.html) · [H&E nuclear-position gallery](data/ASCC3_patients/results/main/HE_StarDist_nuclear_internalization/overviews/index.html).
 
 The morphology report is `results/main/Cellpose_SAM_analysis/report.html`. In its `fibers.csv`, the identity of a profile is the combination of stain, image ID and native mask label. Label numbers can have gaps. Centroids use level-0 crop pixels. Area (µm²) and minimum Feret diameter (µm) use the calibrated native pixel footprint. The accepted and excluded OME-TIFF masks retain the original label values. The section’s `exclusions.csv` records the reason for each automatic exclusion.
 
@@ -39,7 +44,13 @@ The typing provenance records classifier settings, source and mask hashes, regis
 
 ## Bayesian comparison
 
-The C2/C3 comparison uses 105,914 fibers across 11 sections. P1, P2, P3 and P10 contribute 77,902 fibers, and controls C2 and C3 contribute 28,012. The all-fiber fits include 5,576 unresolved calls. The resolved-type fits use 100,338 fibers. [Open the C2/C3 report](data/ASCC3_patients/results/main/Cellpose_SAM_Fast_Myo_hierarchical_bayes_subset_c2ff767025fd/report.html).
+The C2/C3 morphology comparison uses 105,914 Fast Myo fibers across 11 sections. P1, P2, P3 and P10 contribute 77,902 fibers, and controls C2 and C3 contribute 28,012. The all-fiber fits include 5,576 unresolved calls. The resolved-type fits use 100,338 fibers. [Open the C2/C3 report](data/ASCC3_patients/results/main/Cellpose_SAM_Fast_Myo_hierarchical_bayes_subset_c2ff767025fd/report.html).
+
+The same six people contribute 12 H&E sections. At the 0.75 radial cutoff, 14,398 of 62,465 evaluable fibers contain an internalized nucleus. The binomial model includes readable zero-nucleus fibers as negative. The beta model uses the minimum ratio in each of 53,203 fibers with complete position calls and a scored nucleus. At every posterior draw, each section receives equal weight within its participant and each participant receives equal weight within their group. Both models estimate differences for these six people.
+
+The maps and prevalence plots use radial ratios strictly below 0.25 for central nuclei and strictly below 0.75 for internalized nuclei, including central nuclei. The publication checks the positive and evaluable counts for every section against the fitted models. No scored overlap is exactly at either boundary in the mounted study. Across the 12 selected sections, 3,161 of 60,206 evaluable fibers qualify as central (5.25%). Another 15,622 fibers have unresolved positions without a confirmed central nucleus, and 357 fibers are QC-excluded. The central-nucleation chart shows observed counts and the fitted patient-minus-control difference in percentage points. Superplot annotations give the posterior median difference, the 95% highest-density interval in dark blue, and the probability of the more likely direction (pd). The H&E report links the estimates, draws and section-level predictive checks.
+
+The nuclear report includes prevalence refits at cutoffs 0.70 and 0.80 and participant bounds for the 13,363 indeterminate fibers at the primary cutoff. Across 53,203 eligible fibers, the fitted difference in mean minimum radial ratio between patients and controls was −0.068 (95% HDI −0.073 to −0.063), placing the innermost scored nucleus closer to the fiber center in the patient biopsies as observed. The model missed the distribution tails. All 12 observed participant tail quantiles (the 10th and 90th percentiles for each person) fell outside their 95% predictive intervals. The `he_nuclear/checkpoints/` directory binds the H&E draws to the verified publication, roster, settings, model code and software versions. [Open the H&E Bayesian report](data/ASCC3_patients/results/main/Cellpose_SAM_Fast_Myo_hierarchical_bayes_subset_c2ff767025fd/he_nuclear/report.html).
 
 Each metric has two lognormal models. Section effects are nested within people, who provide biological replication. Resolved-type fits estimate patient–control differences within each type and the group-by-type interaction. The report also gives type 1 versus type 2 contrasts and within-person section differences. Percent changes refer to model medians and are accompanied by 95% highest-density intervals.
 

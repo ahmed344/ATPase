@@ -10,6 +10,7 @@ import tifffile
 from PIL import Image
 
 from atpase.config import settings
+from atpase.tissues import slide_crops
 
 
 def _read_rgb(slide, location, level, size):
@@ -74,7 +75,7 @@ def crop_tissues(
     Detection uses an HSV mask at the requested slide level, an elliptical closing
     kernel sized relative to image height, and a minimum fraction of the image area.
     margin_ratio pads each side by a fraction of the component's width or height.
-    Crop filenames are the padded top-left coordinates in level-0 pixels.
+    Tissue numbers follow the padded level-0 crop origins, ordered by y then x.
     """
     slide_output_dir = Path(results_dir) / Path(slide_path).stem
     with openslide.OpenSlide(slide_path) as slide:
@@ -100,6 +101,7 @@ def crop_tissues(
         slide_width, slide_height = slide.dimensions
         cropped = []
         slide_output_dir.mkdir(parents=True, exist_ok=True)
+        boxes = []
         for label in kept:
             x, y, w, h, _ = map(int, stats[label])
             pad_x, pad_y = ceil(w * margin_ratio), ceil(h * margin_ratio)
@@ -110,9 +112,18 @@ def crop_tissues(
             if show_steps:
                 cv2.rectangle(rectangles, (x - pad_x, y - pad_y),
                               (x + w + pad_x - 1, y + h + pad_y - 1), (0, 0, 0), 2)
+            boxes.append((top, left, bottom, right))
+        if len({(top, left) for top, left, _, _ in boxes}) != len(boxes):
+            raise ValueError(f"Tissue crop origins coincide on {slide_path}")
+        boxes.sort()
+        names = [f"Tissue-{number}_{left}_{top}.ome.tiff"
+                 for number, (top, left, _, _) in enumerate(boxes, 1)]
+        if any(p.name not in names or p.is_symlink() for p in slide_crops(slide_output_dir)):
+            raise ValueError(f"Existing crop inventory differs in {slide_output_dir}. Choose a fresh destination.")
+        for name, (top, left, bottom, right) in zip(names, boxes):
             preview = _write_crop(
                 slide, left, top, right - left, bottom - top,
-                slide_output_dir / f"{left}_{top}.ome.tiff",
+                slide_output_dir / name,
                 tile_size, pyramidal_levels, pyramidal_downsample,
             )
             cropped.append(preview)
@@ -132,7 +143,7 @@ def crop_tissues(
         _, axes = plt.subplots(1, len(cropped), figsize=(4 * len(cropped), 4), squeeze=False)
         for i, (ax, preview) in enumerate(zip(axes[0], cropped), start=1):
             ax.imshow(preview)
-            ax.set_title(f"Tissue {i}")
+            ax.set_title(f"Tissue-{i}")
             ax.axis("off")
         plt.show()
 

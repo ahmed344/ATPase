@@ -121,13 +121,13 @@ def diagnostic_figure(name, label):
 def section_report(sections, figures):
     pairs = sections.loc[sections.status == "Estimated"]
     body = ["<h2 id='section-differences'>Within-person section differences</h2>",
-            "<p>A and B identify locations on the same slide, ordered top to bottom and then left to right. "
+            "<p>Tissue-1 and Tissue-2 identify locations on the same slide, ordered top to bottom and then left to right. "
             "The coordinates give the crop’s top-left pixel (x, y) at level 0. The order has no biological meaning. "
-            "A change of +10% means that the fitted median fiber measurement in B is 10% larger than in A. "
+            "A change of +10% means that the fitted median in Tissue-2 is 10% larger than in Tissue-1. "
             "The all-fiber comparison includes unresolved type calls.</p>",
             "<p>Each participant has one striped violin and one swarm per comparison. In the violin, the width "
             "of each colored band shows that section’s contribution at each measurement. In the swarm, each "
-            "fiber carries its section’s color. The A/B key gives the crop coordinates, counts, and observed "
+            "fiber carries its tissue’s color. The table gives crop coordinates, counts, and observed "
             "medians. Triangles mark section medians and circles mark participant medians.</p>",
             "<p>Each 95% highest-density interval (HDI) describes one observed pair of crops. "
             "The estimates use the paired section effects at each saved draw, including the section-specific "
@@ -145,15 +145,15 @@ def section_report(sections, figures):
         values = []
         for r in subset.itertuples():
             record = {"Group": r.group, "Person": r.person}
-            for label in ("a", "b"):
+            for number, label in enumerate(("a", "b"), 1):
                 count = getattr(r, f"n_{label}")
                 median = getattr(r, f"observed_median_{label}")
                 xy = f"({getattr(r, f'x_{label}_px')}, {getattr(r, f'y_{label}_px')})"
-                record[f"{label.upper()} (x, y)"] = xy if pd.notna(count) else "—"
-                record[f"n {label.upper()}"] = f"{count:,}" if pd.notna(count) else "—"
-                record[f"Median {label.upper()} ({unit})"] = f"{median:,.1f}" if pd.notna(median) else "—"
+                record[f"Tissue-{number} (x, y)"] = xy if pd.notna(count) else "—"
+                record[f"n Tissue-{number}"] = f"{count:,}" if pd.notna(count) else "—"
+                record[f"Median Tissue-{number} ({unit})"] = f"{median:,.1f}" if pd.notna(median) else "—"
             estimated = r.status == "Estimated"
-            record["B vs A"] = annotation(r._asdict()) if estimated else r.status
+            record["Tissue-2 vs Tissue-1"] = annotation(r._asdict()) if estimated else r.status
             record["R-hat"] = f"{r.r_hat:.5f}" if estimated else "—"
             record["Bulk ESS"] = f"{r.ess_bulk:,.0f}" if estimated else "—"
             record["Tail ESS"] = f"{r.ess_tail:,.0f}" if estimated else "—"
@@ -188,7 +188,11 @@ def render_report(a, contrasts, attempts, checks, figures, selected, sections):
     coverage = a.coverage.groupby(["group", "person"])[["type_1", "type_2", "unresolved", "all"]].sum()
     coverage["unresolved %"] = (100 * coverage.unresolved / coverage["all"]).round(1)
     people = a.people_per_group
+    gallery = Path(a.effective["typing"]) / "overviews/index.html"
+    gallery_link = (" · " + link(quote(os.path.relpath(gallery, a.output)), "Tissue maps of fiber types")
+                    if gallery.is_file() else "")
     body = ["<h1>ASCC3 fiber morphology by group and fiber type</h1>",
+            f'<nav>Fast Myo morphology · <a href="he_nuclear/report.html">H&amp;E nuclear internalization</a>{gallery_link}</nav>',
             '<p><a href="#type-comparisons">Type 1 versus type 2</a> · <a href="#section-differences">Within-person section differences</a> · <a href="#diagnostics">Chain diagnostics</a> · <a href="#predictive">Model fit</a></p>',
             f"<p>{len(a.fibers):,} primary automatic Cellpose-SAM Fast Myo fibers from {len(a.coverage)} section crops, "
             f"{people['Patient']} patients and {people['Control']} controls. "

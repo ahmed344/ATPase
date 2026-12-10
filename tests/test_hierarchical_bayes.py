@@ -233,8 +233,7 @@ class FiberHierarchyTests(unittest.TestCase):
                         for label, tick in zip(("a", "b"), labels):
                             ident = getattr(row, f"section_{label}")
                             obs = fibers.loc[(fibers.image_id == ident) & (fibers.fiber_type == stratum), "area_um2"]
-                            x, y = ident.split("__")[1].split("_")
-                            self.assertIn(f"{label.upper()}   ({x}, {y})", tick.get_text())
+                            self.assertEqual(tick.get_text().splitlines()[0], "Tissue-1" if label == "a" else "Tissue-2")
                             self.assertIn(f"n = {len(obs)}", tick.get_text())
                             swatch, = [line for line in ax.lines if line.get_label() == ident]
                             np.testing.assert_allclose(swatch.get_color(), palette[ident])

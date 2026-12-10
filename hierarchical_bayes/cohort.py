@@ -7,6 +7,7 @@ import json
 import numpy as np
 import pandas as pd
 import yaml
+from atpase.tissues import image_id
 
 from atpase.config import load_config
 from atpase.sam_inputs import fast_myo_tables, original_fast_myo_binding, typing_settings, verified_csv
@@ -42,7 +43,8 @@ def validate_frames(fibers, sections, specimens):
     sections = sections.copy()
     if sections.image_id.isna().any() or not sections.image_id.is_unique:
         raise ValueError("Missing or repeated section identifier")
-    expected_ids = sections.source_slide + "__" + sections.crop.str.removesuffix(".ome.tiff")
+    expected_ids = pd.Series([image_id(Path(slide) / crop) for slide, crop in zip(sections.source_slide, sections.crop)],
+                             index=sections.index)
     if not sections.image_id.equals(expected_ids):
         raise ValueError("Section identifier disagrees with source slide or crop")
     sections["person"] = sections.source_slide.str.split().str[0]
@@ -100,6 +102,11 @@ def selected_specimens(cfg, specimens):
 def read_analysis(filename=DEFAULT, *, study=None):
     filename = Path(filename).resolve()
     cfg = yaml.safe_load(filename.read_text())
+    if "nuclear" not in cfg:
+        # Older morphology configurations share the published nuclear-analysis defaults.
+        cfg["nuclear"] = yaml.safe_load(DEFAULT.read_text())["nuclear"]
+    elif "central_cutoff" not in cfg["nuclear"]:
+        cfg["nuclear"]["central_cutoff"] = yaml.safe_load(DEFAULT.read_text())["nuclear"]["central_cutoff"]
     validate_settings(cfg)
     if study is None:
         study = load_config(filename.parent / cfg["study_config"])
@@ -164,7 +171,8 @@ def read_analysis(filename=DEFAULT, *, study=None):
         if len(counts) != (4 if mode == "typed" else 2) or (counts < 2).any():
             raise ValueError(f"{mode} requires at least two contributing people per group"
                              + (" within each resolved fiber type" if mode == "typed" else ""))
-    fit_config = {key: value for key, value in cfg.items() if key != "participants"}
+    # H&E has its own verified inputs, model settings and posterior binding.
+    fit_config = {key: value for key, value in cfg.items() if key not in ("participants", "nuclear")}
     effective = dict(analysis=fit_config, specimens=specimens, primary=str(source), typing=str(typing),
                      typing_settings=provenance["settings"], output=str(output),
                      study_config=str(study.filename), cpu_limit=study.values["runtime"]["cpu_limit"],

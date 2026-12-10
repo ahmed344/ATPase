@@ -142,7 +142,7 @@ def reconcile_section(root, path, src, signed, fields, proof, verify_only):
             kept.to_csv(stage/"measurements.csv", index=False)
             reasons.to_csv(stage/"exclusions.csv", index=False)
             decisions.to_csv(stage/"decisions.csv", index=False)
-            windows = image_views(rgb, native[::ry, ::rx], excluded[::ry, ::rx], display_scales, src.name, stage)
+            windows = image_views(rgb, native[::ry, ::rx], excluded[::ry, ::rx], display_scales, path, stage)
             with Image.open(stage/"overview_full.jpg") as preview:
                 size = preview.size
             write_json(stage/"review.json", {

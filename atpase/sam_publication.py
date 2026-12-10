@@ -12,7 +12,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
-from atpase.images import METRICS, short_id, slug
+from atpase.images import METRICS, image_id, short_id, slug
 from atpase.storage import digest, verify_links, write_json
 from atpase.config import settings
 from atpase.sam_analysis import FILES, folder
@@ -107,7 +107,7 @@ def reviewed_he_html(page_root, root, crops):
                  (auto/"panels/overview_full.jpg", "Automatic overview"), (auto/"fibers.ome.tif", "Automatic mask"),
                  (auto/"measurements.csv", "Automatic measurements")]
         body.append(f'<section class="crop"><a href="{href}"><img src="{thumb}" alt="Reviewed H&amp;E mask"></a>'
-                    f'<div><h3>{escape(short_id(sub.name))}</h3>Reviewed {row.before_reviewed:,} → '
+                    f'<div><h3>{escape(short_id(path))}</h3>Reviewed {row.before_reviewed:,} → '
                     f'{row.after_reviewed:,} · automatic {row.before_automatic:,} → {row.after_automatic:,}. '
                     f'Of {row.candidates:,} candidates, {row.confirmed_artifacts:,} were artifacts and '
                     f'{row.ambiguous_retained:,} were retained with uncertainty. The visual review restored '
@@ -146,6 +146,7 @@ def write_primary_report(root, crops, inventory, groups):
     if reviewed_he:
         body.insert(0, reviewed_he_html(root, root, crops))
     for stain, part in inventory.groupby("stain", sort=False):
+        labels = {image_id(p): short_id(p) for s, p in crops if s == stain}
         count = part.automatic.sum()
         sample = next(path for s, path in crops if s == stain)
         inputs = json.loads((folder(root, stain, sample) / "section.json").read_text())["signature"]
@@ -182,7 +183,7 @@ def write_primary_report(root, crops, inventory, groups):
             if (panels / "cleanup_comparison.jpg").is_file():
                 resources.append((panels / "cleanup_comparison.jpg", "Same field before and after H&E cleanup"))
             body.append(f'<section class="crop"><a href="{href}"><img src="{thumb}" alt="Section preview"></a>'
-                        f'<div><h3>{escape(short_id(row.image_id))}</h3>{row.group} · {row.automatic:,} accepted · '
+                        f'<div><h3>{escape(labels[row.image_id])}</h3>{row.group} · {row.automatic:,} accepted · '
                         f'{row.automatic_exclusions:,} excluded · {row.preview_width_px} × {row.preview_height_px} px'
                         '<p>' + ' · '.join(link(root, p, title) for p, title in resources) + '</p></div></section>')
     for name, title in (("he_cleanup_counts.csv", "H&E removal counts per section"),
@@ -238,9 +239,9 @@ def apply_reviews(root, crops, inventory, *, verify_only, he_sections=None):
             sub = folder(dest, stain, path)
             if stain == "H&E" and he_sections is not None:
                 body.append('<p>' + link(dest, notes_path(root, stain, path),
-                            f"Previous signed notes · {short_id(sub.name)}") + '</p>')
+                            f"Previous signed notes · {short_id(path)}") + '</p>')
                 continue
-            body.append(f'<h2>{escape(stain)} · {escape(short_id(sub.name))}</h2><p>{len(table):,} retained · '
+            body.append(f'<h2>{escape(stain)} · {escape(short_id(path))}</h2><p>{len(table):,} retained · '
                         f'{local.decision.eq("exclude").sum()} visual exclusions</p><p>' + ' · '.join(
                             link(dest, sub/k, title) for k,title in (("fibers.ome.tif","Reviewed mask"),
                             ("measurements.csv","Measurements"),("decisions.csv","Decisions and label geometry")))

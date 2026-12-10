@@ -8,6 +8,19 @@ participants:  # Include all sections and eligible fibers from these people in t
   patients: [P1, P2, P3, P10]
   controls: [C2, C3]
 
+nuclear:
+  input: he_nuclear_internalization  # Verified H&E radial-position publication in the study config.
+  central_cutoff: 0.25  # Inclusive fraction of the center-to-boundary distance along the nucleus's ray.
+  sensitivity_cutoffs: [0.70, 0.80]  # Inclusive radial ratios. The primary cutoff comes from the study.
+  priors:
+    intercept: 2.5  # Normal SD for the control intercept on the logit scale, centered at zero.
+    group: 1.5  # Normal SD for the patient effect in log odds.
+    person: 1.0  # Half-normal SD for the participant random-intercept SD in log odds.
+    section: 0.75  # Half-normal SD for the nested section random-intercept SD in log odds.
+    count_slope: 1.0  # Normal SD for the logit change per doubling of scored nuclei.
+    log_precision_mean: 2.3  # Mean of the normal prior on log beta precision.
+    log_precision_sd: 1.0  # SD of the normal prior on log beta precision.
+
 # Independent Normal coefficients and half-Normal standard deviations on the natural-log scale.
 # The intercept is centered on the pooled log median for each metric and analysis.
 priors:
