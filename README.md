@@ -17,6 +17,13 @@ Run the commands below from the repository root in the project dev container or 
 | `python -m hierarchical_bayes validate` | Verify all 13 Fast Myo and 14 H&E sections before reporting the selected participants and outcome denominators. |
 | `python -m hierarchical_bayes run` | Fit or resume the four Fast Myo morphology models and five H&E nuclear models and publish the linked reports. |
 | `python -m hierarchical_bayes plot` | Regenerate contrasts, participant estimates, predictive checks and figures from the saved draws. |
+| `python -m hierarchical_bayes.age_matched validate` | Check study inputs, ages and eligible fiber counts for P3–C3, P1–C2 and P2–C2. |
+| `python -m hierarchical_bayes.age_matched run` | Fit or resume each pair independently with fibers nested directly in tissues. Publish the age-matched report, tables and figures. |
+| `python -m hierarchical_bayes.age_matched plot` | Rebuild the age-matched report and plots from the saved pairwise draws. |
+
+The age-matched analysis estimates differences between the named biopsies. The older-age panels show C2 once and give each patient its own posterior annotation. The report includes all-fiber and type-specific morphology, internalized and central nuclear prevalence, and minimum radial ratio. [Open the age-matched report](data/ASCC3_patients/results/main/Cellpose_SAM_age_matched/report.html).
+
+Run `python -m tests.verify_age_matched` to reconcile all 27 estimates and their figure annotations with the saved pairwise draws and tissue counts.
 
 The root [study configuration](config.yaml) defines paths, stain-specific parameters, the specimen registry and CPU and memory budgets. Cropping, SAM morphology, typing and experiment commands accept `--config PATH`. The Bayesian commands accept their own [analysis configuration](hierarchical_bayes/config.yaml), which points to the study configuration. Choose a fresh destination for a changed segmentation run. New Cellpose-SAM inference requires CUDA and its frozen model environment.
 

@@ -3,6 +3,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.colors import to_rgb
+from matplotlib.markers import MarkerStyle
 from matplotlib.offsetbox import AnnotationBbox, HPacker, TextArea
 from matplotlib.ticker import FixedLocator, FuncFormatter, NullLocator
 import numpy as np
@@ -101,7 +102,8 @@ def swarm_positions(values, edges, width, rng):
     return offsets
 
 
-def draw_violin(ax, sub, metric, x, ids, density, heights, a, palette):
+def draw_violin(ax, sub, metric, x, ids, density, heights, a, palette, *, section_markers=None):
+    markers = dict.fromkeys(ids, "^") if section_markers is None else section_markers
     total = density.sum(axis=0)
     scale = 0.80 / total.max()
     left = x - scale * total / 2
@@ -119,10 +121,15 @@ def draw_violin(ax, sub, metric, x, ids, density, heights, a, palette):
                              for edge in bounds])
     anchors = []
 
-    def add_anchor(median, first, last, fraction, marker, color, nested_color=None):
-        lo = np.interp(transform_y(median), axis_heights, bounds[first])
-        hi = np.interp(transform_y(median), axis_heights, bounds[last + 1])
+    def add_anchor(median, first, last, fraction, marker, color, nested_section=None):
+        axis_median = transform_y(median)
+        lo = np.interp(axis_median, axis_heights, bounds[first])
+        hi = np.interp(axis_median, axis_heights, bounds[last + 1])
         center = lo + fraction * (hi - lo)
+        if section_markers is not None and marker == "o" and first < last:
+            # Place the biopsy circle between bands, leaving their centers for tissue medians.
+            inner_edges = [np.interp(axis_median, axis_heights, edge) for edge in bounds[first + 1:last + 1]]
+            center = min(inner_edges, key=lambda edge: abs(edge - center))
         # A sloping edge can pass close above or below a median even in a wide horizontal slice.
         xy = ax.transData.transform((center, median)) * points
         sides = screen_edges[[first, last + 1]]
@@ -130,7 +137,7 @@ def draw_violin(ax, sub, metric, x, ids, density, heights, a, palette):
         delta = xy - sides[:, :-1]
         t = np.clip((delta * segments).sum(axis=2) / (segments**2).sum(axis=2), 0, 1)
         clearance = np.linalg.norm(delta - t[:, :, None] * segments, axis=2).min()
-        anchors.append((center, median, clearance, marker, color, nested_color))
+        anchors.append((center, median, clearance, marker, color, nested_section))
 
     index = {ident: i for i, ident in enumerate(ids)}
     for person, fibers in sub.groupby("person", sort=False):
@@ -139,31 +146,33 @@ def draw_violin(ax, sub, metric, x, ids, density, heights, a, palette):
         first, last = index[sections.index[0]], index[sections.index[-1]]
         single = len(sections) == 1
         add_anchor(fibers[metric].median(), first, last, .5, "o", a.superplot_colors[person],
-                   palette[sections.index[0]] if single else None)
+                   sections.index[0] if single else None)
         if not single:
-            # Give the person circle space between the outer section triangles.
+            # Give the person circle space between the outer section symbols.
             for (ident, median), fraction in zip(sections.items(), np.linspace(.43, .57, len(sections))):
-                add_anchor(median, index[ident], index[ident], fraction, "^", palette[ident])
+                add_anchor(median, index[ident], index[ident], fraction, markers[ident], palette[ident])
 
     # Limit each symbol by its closest band edge and neighboring median in display space.
     centers = ax.transData.transform([(m[0], m[1]) for m in anchors]) * points
     distances = np.linalg.norm(centers[:, None] - centers, axis=-1)
     np.fill_diagonal(distances, np.inf)
     for anchor, nearest in zip(anchors, distances.min(axis=1)):
-        center, median, clearance, marker, color, nested_color = anchor
+        center, median, clearance, marker, color, nested_section = anchor
         desired = 8.5 if marker == "o" else 6.3
-        # The lower corners of an upright triangle are farther from its center than a circle's rim.
+        if nested_section is not None and section_markers is not None:
+            desired = 12
+        # Bound the corners of noncircular markers as well as a circle's rim.
         radius_factor = .5 if marker == "o" else np.sqrt(.5)
         diameter = max(1.0, min(desired, .96 * min(clearance, nearest / 2) / radius_factor))
         outline = min(.7, diameter * .10)
         ax.scatter(center, median, marker=marker, s=(diameter - outline)**2, color=color,
                    edgecolor="#202a34", lw=outline, zorder=6)
-        if nested_color is not None:
-            ax.scatter(center, median, marker="^", s=(diameter * .51)**2, color=nested_color,
-                       edgecolor="white", lw=outline, zorder=7)
+        if nested_section is not None:
+            ax.scatter(center, median, marker=markers[nested_section], s=(diameter * .51)**2,
+                       color=palette[nested_section], edgecolor="white", lw=outline, zorder=7)
 
 
-def draw_group(ax, sub, metric, x, style, a, palette, edges, seed, *, section_order=None):
+def draw_group(ax, sub, metric, x, style, a, palette, edges, seed, *, section_order=None, section_markers=None):
     ids = section_order
     if ids is None:
         ids = sorted(sub.image_id.unique(), key=lambda s: (list(a.effective["specimens"]).index(
@@ -180,7 +189,7 @@ def draw_group(ax, sub, metric, x, style, a, palette, edges, seed, *, section_or
     if logarithmic:
         heights = np.exp(heights)
     if style == "super_violin":
-        draw_violin(ax, sub, metric, x, ids, density, heights, a, palette)
+        draw_violin(ax, sub, metric, x, ids, density, heights, a, palette, section_markers=section_markers)
         return len(sub)
 
     total = density.sum(axis=0)
@@ -189,9 +198,15 @@ def draw_group(ax, sub, metric, x, style, a, palette, edges, seed, *, section_or
     offsets = swarm_positions(axis_values, edges, half, rng)
     # Mix section drawing order so the final section cannot cover the others.
     order = rng.permutation(len(sub))
-    colors = np.array([palette[ident] for ident in sub.image_id])
-    ax.scatter(x + offsets[order], sub[metric].to_numpy()[order], s=2.1, c=colors[order],
-               alpha=0.63, linewidths=0, rasterized=True)
+    ordered_ids = sub.image_id.to_numpy()[order]
+    swarm = ax.scatter(x + offsets[order], values[order], s=2.1 if section_markers is None else 5,
+                       c=[palette[ident] for ident in ordered_ids], alpha=.63, linewidths=0, rasterized=True)
+    if section_markers is not None:
+        paths = {}
+        for ident in ids:
+            marker = MarkerStyle(section_markers[ident])
+            paths[ident] = marker.get_path().transformed(marker.get_transform())
+        swarm.set_paths([paths[ident] for ident in ordered_ids])
     people = [p for p in a.effective["specimens"] if p in set(sub.person)]
     shifts = [0] if len(people) == 1 else np.linspace(-0.22, 0.22, len(people))
     for person, shift in zip(people, shifts):
@@ -199,13 +214,25 @@ def draw_group(ax, sub, metric, x, style, a, palette, edges, seed, *, section_or
         color = a.superplot_colors[person]
         medians = data.groupby("image_id")[metric].median()
         medians = medians.loc[[ident for ident in ids if ident in medians.index]]
-        offsets = (np.linspace(-.12, .12, len(medians)) if len(people) == 1 else
-                   .058 + np.linspace(-.022, .022, len(medians)))
+        nested = section_markers is not None and len(medians) == 1
+        if nested:
+            offsets = [0]
+        elif section_markers is not None and len(people) == 1:
+            # Reserve the central position for the biopsy circle, including for three tissues.
+            slots = np.arange(len(medians)) - len(medians) // 2
+            offsets = .12 * (slots + (slots >= 0))
+        else:
+            offsets = (np.linspace(-.12, .12, len(medians)) if len(people) == 1 else
+                       .058 + np.linspace(-.022, .022, len(medians)))
+        circle_size = 144 if nested else 73
+        ax.scatter(x + shift, data[metric].median(), marker="o", s=circle_size, color=color,
+                   edgecolor="white", lw=2, zorder=6)
+        ax.scatter(x + shift, data[metric].median(), marker="o", s=circle_size, facecolors="none",
+                   edgecolor="#202020", lw=.9, zorder=7)
         for dx, (ident, med) in zip(offsets, medians.items()):
-            ax.scatter(x + shift + dx, med, marker="^", s=40, color=palette[ident],
-                       edgecolor="#222222", lw=0.7, zorder=5)
-        ax.scatter(x + shift, data[metric].median(), s=73, color=color, edgecolor="white", lw=2, zorder=6)
-        ax.scatter(x + shift, data[metric].median(), s=73, facecolors="none", edgecolor="#202020", lw=0.9, zorder=7)
+            marker = "^" if section_markers is None else section_markers[ident]
+            ax.scatter(x + shift + dx, med, marker=marker, s=40, color=palette[ident],
+                       edgecolor="white" if nested else "#222222", lw=.7, zorder=8 if nested else 5)
     return len(sub)
 
 

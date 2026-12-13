@@ -1,10 +1,12 @@
 paths:  # Locate study inputs and outputs relative to the configured roots.
   study: data/ASCC3_patients  # Study root, resolved from the directory containing this YAML file.
   raw: Raw  # Directory under the study root that cropping scans for source NDPI slides.
+  sample_metadata: Raw/ASCC3_sample_metadata.csv  # Biopsy IDs, ages and conditions.
   processed: Processed  # Directory under the study root where fiber analysis reads section crops.
   crop_output: Processed_new  # Directory under the study root where cropping writes new OME-TIFF pyramids.
   results: results  # Directory under the study root that contains the main and experimental runs.
   main:
+    age_matched: main/Cellpose_SAM_age_matched  # Separate pairwise Bayesian draws, figures and report.
     he_nuclear_internalization: main/HE_StarDist_nuclear_internalization  # Registered H&E position measurements and blinded QC.
     sam_before_he_small_review: main/Cellpose_SAM_analysis_before_HE_small_profile_review  # Frozen 93,322-profile publication and previous signed decisions.
     sam_he_review_stage: main/Cellpose_SAM_analysis_HE_review_stage  # Staged successor for verification before promotion.
@@ -28,6 +30,17 @@ specimens:  # Assign each specimen a cohort and a plot color in figure display o
   P2: [Patient, "#f7a256"]  # Group label and hex color used for P2 in cohort summaries and plots.
   P3: [Patient, "#db712c"]  # Group label and hex color used for P3 in cohort summaries and plots.
   P10: [Patient, "#ab461b"]  # Group label and hex color used for P10 in cohort summaries and plots.
+
+age_comparisons:  # Each patient is fit separately against the control listed in the same display panel.
+  Infants: {control: C3, patients: [P3]}
+  Older children: {control: C2, patients: [P1, P2]}
+
+age_tissue_colors:  # Matplotlib tab10 colors keyed by biopsy and slide-local tissue number.
+  C3: {Tissue-1: "tab:purple", Tissue-2: "tab:olive"}
+  P3: {Tissue-1: "tab:green", Tissue-2: "tab:pink"}
+  C2: {Tissue-1: "tab:blue", Tissue-2: "tab:orange", Tissue-3: "tab:gray"}
+  P1: {Tissue-1: "tab:red"}
+  P2: {Tissue-1: "tab:brown", Tissue-2: "tab:cyan"}
 
 superplot_colors:  # Base hue per person for the Bayesian superplots. Section crops use shades of this hue.
   C1: "#3369AA"  # Blue

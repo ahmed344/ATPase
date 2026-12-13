@@ -99,9 +99,11 @@ def selected_specimens(cfg, specimens):
     return {person: entry for person, entry in specimens.items() if person in selected}
 
 
-def read_analysis(filename=DEFAULT, *, study=None):
+def read_analysis(filename=DEFAULT, *, study=None, participants=None):
     filename = Path(filename).resolve()
     cfg = yaml.safe_load(filename.read_text())
+    if participants is not None:
+        cfg["participants"] = participants
     if "nuclear" not in cfg:
         # Older morphology configurations share the published nuclear-analysis defaults.
         cfg["nuclear"] = yaml.safe_load(DEFAULT.read_text())["nuclear"]
