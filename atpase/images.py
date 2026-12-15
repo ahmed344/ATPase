@@ -10,7 +10,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 import tifffile
 
-from atpase.config import settings, study_path
+from atpase.config import config, settings, study_path
 from atpase.tissues import image_id, slide_crops, tissue_names
 
 METRICS = {"area_um2": "Cross-sectional area (µm²)", "min_feret_um": "Minimum Feret diameter (µm)"}
@@ -189,7 +189,10 @@ def save_mask(path, array, scales):
 
 def sections(*, add_names=False):
     paths = []
-    for slide in sorted(study_path("processed").glob("*/*")):
+    roots = [study_path("processed")]
+    if "extension" in config().values:
+        roots.append(study_path("crop_output"))
+    for slide in sorted(slide for root in roots for slide in root.glob("*/*")):
         folder = slide.parent.name.lower()
         if slide.is_dir() and folder.endswith(("fast myo", " he")):
             stain = "Fast Myo" if folder.endswith("fast myo") else "H&E"

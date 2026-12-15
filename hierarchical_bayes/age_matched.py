@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 
 
-def load_inputs(filename):
+def load_inputs(filename, *, metadata_path=None):
     import pandas as pd
     import yaml
     from atpase.config import load_config
@@ -25,7 +25,7 @@ def load_inputs(filename):
     roster = {"patients": patients, "controls": controls}
     a = read_analysis(filename, study=study, participants=roster)
     nuclear = read_nuclear(a, study)
-    path = study.path("sample_metadata")
+    path = metadata_path if metadata_path is not None else study.path("sample_metadata")
     metadata_hash = digest(path)
     source = verified_csv(path, metadata_hash)
     source["person"] = source.id.str.split().str[0]

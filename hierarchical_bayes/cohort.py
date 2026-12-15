@@ -68,7 +68,7 @@ def validate_frames(fibers, sections, specimens):
     fibers = fibers.merge(sections[["image_id", "person", "group"]], on="image_id", validate="many_to_one")
     levels = ["group", "person", "image_id"]
     coverage = fibers.groupby(levels + ["fiber_type"]).size().unstack(fill_value=0)
-    coverage = coverage.reindex(columns=TYPES, fill_value=0)
+    coverage = coverage.reindex(index=pd.MultiIndex.from_frame(sections[levels]), columns=TYPES, fill_value=0)
     coverage["all"] = coverage.sum(axis=1)
     coverage["unresolved_pct"] = 100 * coverage.unresolved / coverage["all"]
     return fibers, coverage.reset_index()
@@ -163,7 +163,7 @@ def read_analysis(filename=DEFAULT, *, study=None, participants=None):
         grouped_ids = sorted((group, person) for person, (group, _) in specimens.items())
         roster_digest = hashlib.sha256(json.dumps(grouped_ids).encode()).hexdigest()[:12]
         output = output.with_name(f"{output.name}_subset_{roster_digest}")
-    missing = specimens.keys() - set(coverage.person)
+    missing = specimens.keys() - set(fibers.person)
     if missing:
         raise ValueError(f"No accepted fibers for selected participants: {', '.join(sorted(missing))}")
     for mode in MODES:

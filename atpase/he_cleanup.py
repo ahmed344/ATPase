@@ -58,6 +58,8 @@ def rejection_reasons(features, cfg):
 def screen_section(path, mask, table, cfg=None):
     if cfg is None:
         cfg = settings("he_cleanup")
+    if table.empty:
+        return pd.DataFrame({'label': pd.Series(dtype=int), 'reason': pd.Series(dtype=str)})
     rgb, scales, (rx, ry) = read_level(path, cfg["level"])
     features = appearance(rgb, mask[::ry, ::rx], table, scales, cfg)
     return rejection_reasons(features, cfg)

@@ -7,7 +7,7 @@ import pandas as pd
 from PIL import Image
 import tifffile
 
-from atpase.config import settings, study_path
+from atpase.config import config, pool_config, settings, study_path
 from atpase.he_cleanup import screen_section
 from atpase.he_visual_review import OUTCOMES, sources, visual_decisions
 from atpase.images import image_views, read_level, read_mask, read_window, save_mask, spec
@@ -20,11 +20,16 @@ from experiments.cellpose_scoring import CENTROIDS, blinded_fields, evaluate_fie
 
 
 def csv(path):
-    return pd.read_csv(path, float_precision="round_trip")
+    return pd.read_csv(path, float_precision="round_trip",
+                       dtype={"image_sha256": str, "mask_sha256": str, "sheet_sha256": str,
+                              "automatic_mask_sha256": str})
 
 
 def same(actual, expected):
-    pd.testing.assert_frame_equal(actual.reset_index(drop=True), expected.reset_index(drop=True), check_exact=True)
+    # Empty sections and review-only columns can lose their dtype in a CSV
+    # round trip. Compare each populated value exactly, including sparse IDs.
+    pd.testing.assert_frame_equal(actual.reset_index(drop=True), expected.reset_index(drop=True),
+                                  check_exact=True, check_dtype=not actual.empty and "extension" not in config().values)
 
 
 def decisions_for_section(path, src, auto, signed, baseline):
@@ -41,7 +46,7 @@ def decisions_for_section(path, src, auto, signed, baseline):
     targets = verified_csv(src/"panels/review_targets.csv", panels["sha256"]["review_targets.csv"])
     prior, _ = adjudicate(record, note, targets, panels, original)
     historical = verified_csv(previous/"decisions.csv", old["sha256"]["decisions.csv"])
-    pd.testing.assert_frame_equal(prior, historical, rtol=1e-14)
+    pd.testing.assert_frame_equal(prior, historical, rtol=1e-14, check_dtype=not prior.empty)
     frozen = original[original.area_um2 < settings("he_cleanup")["small_area_um2"]]
     same(signed[original.columns], frozen)
     if (not signed.mask_sha256.eq(record["sha256"]["fibers.ome.tif"]).all()
@@ -147,7 +152,7 @@ def reconcile_section(root, path, src, signed, fields, proof, verify_only):
                 size = preview.size
             write_json(stage/"review.json", {
                 "baseline_review_sha256": digest(previous/"review.json"),
-                "source_sha256": note["mask_sha256"], "image_sha256": signed.image_sha256.iloc[0],
+                "source_sha256": note["mask_sha256"], "image_sha256": digest(path),
                 "display_stride_xy": [rx, ry], "preview_size_wh": size,
                 "windows_xywh_level0": [[x*rx, y*ry, side*rx, side*ry] for x, y, side in windows],
                 "sha256": {p.name: digest(p) for p in stage.iterdir() if p.is_file()},
@@ -184,20 +189,30 @@ def reconcile_section(root, path, src, signed, fields, proof, verify_only):
     return (kept, decisions, note), counts, scores, marks
 
 
+def _reconcile_one(args):
+    return reconcile_section(*args)
+
+
 def reconcile(root, verify_only):
+    if "extension" in config().values:
+        from atpase.expanded_review import reconcile_extension
+        return reconcile_extension(root,verify_only)
+
     signed = visual_decisions(root)
     fields = [f for f in blinded_fields() if f["stain"] == "H&E"]
     sections, counts, scores, marks = {}, [], [], []
     baseline = study_path("sam_before_he_small_review")
     proof = json.loads((baseline/"verification.json").read_text())["primary_sha256"]
-    for path, src in sources():
-        result, count, rows, details = reconcile_section(root, path, src, signed[signed.image_id == src.name],
-                                    [f for f in fields if f["image_id"] == src.name], proof, verify_only)
-        sections[src.name] = result
-        counts.append(count)
-        scores.extend(rows)
-        marks.extend(details)
-        print(f"Reconciled reviewed H&E {src.name}", flush=True)
+    from concurrent.futures import ProcessPoolExecutor
+    items = [(root,path,src,signed[signed.image_id == src.name],
+              [f for f in fields if f["image_id"] == src.name],proof,verify_only) for path,src in sources()]
+    with ProcessPoolExecutor(max_workers=min(3,settings("runtime")["jobs"]), **pool_config()) as pool:
+        for (_,_,src,*_), (result,count,rows,details) in zip(items,pool.map(_reconcile_one,items)):
+            sections[src.name] = result
+            counts.append(count)
+            scores.extend(rows)
+            marks.extend(details)
+            print(f"Reconciled reviewed H&E {src.name}", flush=True)
     counts, scores, marks = map(pd.DataFrame, (counts, scores, marks))
     slides = counts.drop(columns="image_id").groupby("source_slide", sort=False).sum().reset_index()
     held = scores[scores.role.isin(["audit", "reserved"])]

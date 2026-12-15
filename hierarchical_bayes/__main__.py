@@ -21,6 +21,12 @@ def main():
     from .nuclear_inputs import read_nuclear
 
     nuclear = read_nuclear(analysis)
+    from atpase.config import load_config
+    from atpase.storage import digest
+    study = load_config(analysis.effective["study_config"])
+    if "extension" in study.values:
+        from .expanded_outcomes import expanded_designs as active_designs
+        nuclear.hashes["outcome_rules"] = digest(Path(__file__).with_name("expanded_outcomes.py"))
     models = active_designs(nuclear, analysis.config["nuclear"]["central_cutoff"])
     for group in GROUPS:
         people = [person for person, (assigned, _) in analysis.effective["specimens"].items() if assigned == group]
@@ -35,10 +41,11 @@ def main():
     print(f"H&E at cutoff {nuclear.cutoffs[0]:g} after verifying {len(nuclear.hashes['sections'])} sections")
     print(coverage, "\nSelected totals\n", coverage.sum(), flush=True)
     central = next(d for d in models if d.name == CENTRAL)
-    _, central_people = central_counts(central)
+    from .expanded_outcomes import full_counts
+    _, central_people = central_counts(full_counts(nuclear,central))
     central_coverage = central_people.set_index(["group", "participant"])[
         ["positive", "evaluable", "indeterminate", "qc_excluded"]]
-    print(f"H&E fibers with a central nucleus (radial ratio ≤ {central.cutoff:g})")
+    print(f"H&E fibers with a central nucleus (radial ratio < {central.cutoff:g})")
     print(central_coverage, "\nSelected totals\n", central_coverage.sum(), flush=True)
     print("Selected H&E outcomes (eligible fibers)")
     for d in models:
@@ -65,7 +72,9 @@ def main():
                 run_fits(analysis, retries, confirm_predictive=True)
         from .nuclear_report import publish_nuclear
         from atpase.section_overviews import ensure_galleries
-        ensure_galleries(analysis, nuclear)
+        # An analysis that borrows a published inventory must leave its galleries intact.
+        if all(root.is_relative_to(study.path("results")) for root in (Path(analysis.effective["typing"]), nuclear.source)):
+            ensure_galleries(analysis, nuclear)
         publish_nuclear(analysis, nuclear, models, checkpoints)
         publish(analysis)
         from atpase.storage import verify_links

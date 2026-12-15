@@ -1,4 +1,5 @@
 """Reconcile the mounted age-matched report, contrast draws, tissue counts and figure annotations."""
+import argparse
 from contextlib import closing
 
 import arviz as az
@@ -7,14 +8,14 @@ import pandas as pd
 from PIL import Image
 from scipy.special import expit
 
-from atpase.config import load_config
+from atpase.config import config, parse_args
 from atpase.storage import verify_links
 from hierarchical_bayes.age_figures import PREVALENCE, parts
 from hierarchical_bayes.cohort import METRICS
 
 
 def main():
-    root = load_config().path("age_matched")
+    root = config().path("age_matched")
     key = ["patient", "control", "metric", "stratum"]
     def read(name):
         return pd.read_csv(root / name, float_precision="round_trip")
@@ -78,4 +79,5 @@ def main():
 
 
 if __name__ == "__main__":
+    parse_args(argparse.ArgumentParser(description=__doc__))
     main()

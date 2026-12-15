@@ -32,8 +32,8 @@ def fast_myo_tables(root, config):
     counts = fibers.groupby("image_id").size()
     if (len(sections) != config["reference_sections"]["Fast Myo"]
             or len(fibers) != config["reference_fibers"]["Fast Myo"]
-            or not sections.image_id.is_unique or set(counts.index) != set(sections.image_id)
-            or not sections.image_id.map(counts).equals(sections.n_fibers)
+            or not sections.image_id.is_unique or not counts.index.isin(sections.image_id).all()
+            or not sections.image_id.map(counts).fillna(0).astype(int).equals(sections.n_fibers)
             or fibers.duplicated(["image_id", "label"]).any()):
         raise ValueError("Primary Fast Myo label or section inventory differs")
     return sections, fibers, proof, hashlib.sha256(verification).hexdigest()
@@ -57,5 +57,8 @@ def original_fast_myo_binding(archive, config, sections, fibers, proof):
 def typing_settings(cfg):
     keys = ("envelope_sample_um", "envelope_closing_um", "glass_percentile", "glass_contrast",
             "glass_opening_um", "interior_um")
-    return {"classifier": "local blue-minus-red; light type 1, dark type 2 (fast myosin)",
+    score = cfg.get("extension", {}).get("color_score", "blue-minus-red")
+    if score not in ("blue-minus-red", "log((B+1)/(R+1))"):
+        raise ValueError(f"Unknown color score {score}")
+    return {"classifier": f"local {score}; light type 1, dark type 2 (fast myosin)",
             "typing": cfg["typing"], "measurement": {k: cfg["measurement"][k] for k in keys}}

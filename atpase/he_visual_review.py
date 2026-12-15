@@ -9,7 +9,7 @@ import pandas as pd
 from PIL import Image, ImageDraw
 import tifffile
 
-from atpase.config import parse_args, settings, study_path
+from atpase.config import config, parse_args, settings, study_path
 from atpase.images import boundaries, read_window
 from atpase.sam_analysis import folder, inventory
 from atpase.sam_inputs import verified_csv, verify_hash
@@ -32,7 +32,8 @@ def small_review(root):
 
 def sources():
     return [(path, folder(study_path("sam_before_he_small_review"), stain, path))
-            for stain, path in inventory() if stain == "H&E"]
+            for stain, path in inventory() if stain == "H&E"
+            and path.parent.name.split()[0] in config().values.get("extension", {}).get("new", settings("specimens"))]
 
 
 def freeze(root):
@@ -62,8 +63,13 @@ def freeze(root):
             candidates["image_sha256"] = record["signature"]["source_sha256"]
             tables.append(candidates)
         frame = pd.concat(tables, ignore_index=True)
-        if (total != 93322 or len(frame) != 5323 or frame.image_id.nunique() != 14
-                or frame.specimen.eq("P1").sum() != 83 or frame.duplicated(["image_id", "label"]).any()):
+        if "extension" in config().values:
+            if [total, len(frame)] != settings("extension")["small_inventory"]:
+                raise ValueError("Unexpected extension small-profile inventory")
+        elif (total != 93322 or len(frame) != 5323 or frame.image_id.nunique() != 14
+              or frame.specimen.eq("P1").sum() != 83):
+            raise ValueError("Unexpected original cohort")
+        if frame.duplicated(["image_id", "label"]).any():
             raise ValueError("Unexpected baseline or small-profile candidate inventory")
         frame.insert(0, "candidate", np.arange(1, len(frame)+1))
         frame.to_csv(stage/"candidates.csv", index=False)

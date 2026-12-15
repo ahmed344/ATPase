@@ -24,12 +24,22 @@ def _read_rgb(slide, location, level, size):
     return np.asarray(rgb)
 
 
-def _write_crop(slide, x, y, width, height, output_path, tile_size, levels, factor):
+def _write_crop(slide, x, y, width, height, output_path, tile_size, levels, factor, *, ownership=None):
     # Read in strips so OpenSlide only needs an RGBA buffer for part of a section.
     pixels = np.empty((height, width, 3), dtype=np.uint8)
     for row in range(0, height, 512):
         rows = min(512, height - row)
         pixels[row:row + rows] = _read_rgb(slide, (x, y + row), 0, (width, rows))
+
+    if ownership is not None:
+        # Keep native RGB inside each manually reviewed region. Only the
+        # unowned padding of a rectangular export is composited onto white.
+        sy, sx = height // ownership.shape[0], width // ownership.shape[1]
+        if (sy * ownership.shape[0], sx * ownership.shape[1]) != (height, width):
+            raise ValueError("Ownership grid does not divide the native image")
+        for i, owned in enumerate(ownership):
+            if not owned.all():
+                pixels[i*sy:(i+1)*sy, ~owned.repeat(sx)] = 255
 
     metadata = {"axes": "YXS"}
     for axis in ("X", "Y"):

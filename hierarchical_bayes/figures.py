@@ -70,23 +70,24 @@ def legend(ax, a, palette, coverage=None, medians=None):
     ax.text(0, 1.035, title, fontsize=11, weight="bold", transform=ax.transAxes)
     if medians is not None:
         ax.text(.99, 1.035, "Median", ha="right", fontsize=11, weight="bold", transform=ax.transAxes)
+    spacing = min(1., .99 / (.060*len(a.superplot_colors) + .041*len(coverage)))
     y = 0.99
     for person, color in a.superplot_colors.items():
         ids = sorted(coverage.loc[coverage.person == person, "image_id"], key=tissue_order)
         ax.scatter(0.038, y, s=52, color=color, edgecolor="#333333", lw=0.8, transform=ax.transAxes)
         ax.text(0.13, y, person, va="center", weight="bold", fontsize=9, transform=ax.transAxes)
         if medians is not None:
-            ax.text(.99, y, f"{medians[person]:.3f}", va="center", ha="right", weight="bold",
+            ax.text(.99, y, f"{medians[person]:.3f}" if person in medians else "—", va="center", ha="right", weight="bold",
                     fontsize=9, transform=ax.transAxes)
-        y -= 0.046
+        y -= 0.046 * spacing
         for ident in ids:
             ax.scatter(0.13, y, marker="s" if medians is None else "^", s=32, color=palette[ident], edgecolor="#555555",
                        lw=0.4, transform=ax.transAxes)
             ax.text(0.22, y, names[ident], va="center", fontsize=9, transform=ax.transAxes)
             if medians is not None:
-                ax.text(.99, y, f"{medians[ident]:.3f}", va="center", ha="right", fontsize=8, transform=ax.transAxes)
-            y -= 0.041
-        y -= 0.014
+                ax.text(.99, y, f"{medians[ident]:.3f}" if ident in medians else "—", va="center", ha="right", fontsize=8, transform=ax.transAxes)
+            y -= 0.041 * spacing
+        y -= 0.014 * spacing
 
 
 def swarm_positions(values, edges, width, rng):
@@ -253,7 +254,7 @@ def superplot(a, metric, mode, style, rows, directory, warnings, *, compare_type
         subtitle = "Resolved fiber types" if typed else "All accepted fibers"
     palette = section_palette(a)
     name, unit = METRICS[metric]
-    fig = plt.figure(figsize=(7 + 4 * len(panels), 7.7), facecolor="white")
+    fig = plt.figure(figsize=(7 + 4 * len(panels), max(7.7, .37*(len(a.coverage)+len(a.superplot_colors)))), facecolor="white")
     grid = fig.add_gridspec(1, len(panels) + 1, width_ratios=[1] * len(panels) + [0.50],
                             left=0.085, right=0.99, bottom=0.235, top=0.74, wspace=0.20)
     fig.text(0.055, 0.945, name, fontsize=22, weight="bold")

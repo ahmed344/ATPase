@@ -1,10 +1,85 @@
 # ASCC3 muscle fiber morphology
 
-Cellpose-SAM segments muscle fiber profiles in 13 Fast Myo and 14 H&E section crops. The Bayesian comparison uses the Fast Myo measurements and local stain classifications for morphology, and the verified H&E fiber–nucleus overlaps for nuclear internalization.
+Cellpose-SAM segments muscle fiber profiles in Fast Myo and H&E section crops. The Bayesian comparison uses the Fast Myo measurements and local stain classifications for morphology, and the verified H&E fiber–nucleus overlaps for nuclear internalization.
 
 Run the commands below from the repository root in the project dev container or the project’s Python environment. Paths beginning with `results/` are relative to the mounted study at `data/ASCC3_patients/`.
 
-## Commands
+## Revised statistical analysis · 15 December 2026
+
+[Open the study overview](data/ASCC3_patients/results/20261215_C2-C3_C5-C6/index.html) or the [staining sensitivity report](data/ASCC3_patients/results/20261215_C2-C3_C5-C6/stain_qc/report.html). The pooled models compare P1, P2, P3 and P10 with C2, C3, C5 and C6. C1 and C4 remain in the full 66-section inventory for validation and QC. C4 was excluded from statistical analysis for insufficient biopsy quality. The existing age-matched comparisons use P3–C3, P1–C2 and P2–C2 and retain their original draws, figures and report.
+
+The revised analysis includes 115,020 Fast Myo profiles in 17 sections. All-fiber models include 7,534 unresolved calls. The primary typed models use 107,486 resolved profiles. The 36 selected H&E sections supply 80,428 evaluable profiles for internalization, 77,761 for central nucleation and 68,750 complete radial measurements. Inspect the predictive checks and the C5 Tissue-2 staining examples before interpreting these results.
+
+The preparation command checks the December 14 input hashes, saves the original metadata and its SHA-256 checksum under `metadata/`, and appends the exclusion to C4 P727061’s Notes once. It checks for unrelated changes before updating the CSV. Both new Bayesian configurations select participants after the complete input checks. They use the archived segmentation, typing, overlap and review records in place. The default commands for the original study remain unchanged.
+
+```bash
+D=data/ASCC3_patients/results/20261215_C2-C3_C5-C6
+python -m atpase.revised
+python -m hierarchical_bayes validate --config "$D/bayes.yaml"
+python -m hierarchical_bayes run --config "$D/bayes.yaml"
+python -m hierarchical_bayes.stain_sensitivity run --config "$D/sensitivity.yaml"
+python -m atpase.revised_report
+python -m hierarchical_bayes plot --config "$D/bayes.yaml"
+python -m unittest discover -s tests -v
+python -m tests.verify_study --config "$D/config.yaml"
+python -m tests.verify_age_matched --config "$D/config.yaml"
+```
+
+The final plot command adds links back to the completed study guide. For a check against saved inputs and posterior draws without recomputing the image classifications, run `python -m tests.verify_revised`. The verifier checks the metadata change, participant and section identities, diagnostic thresholds, predictive tables, plot annotations and local report links. The dated output directory contains the configurations, fit attempts, tables and verification hashes.
+
+## Archived C4–C6 extension · 14 December 2026
+
+[Open the expanded study](data/ASCC3_patients/results/20261214_C4-C6/index.html) or the [Fast Myo staining and classification QC report](data/ASCC3_patients/results/20261214_C4-C6/stain_qc/report.html). All run-specific data, review records, configurations and posterior draws live under the dated directory on the study mount. The default commands below still address the original publication.
+
+The expanded inventory has 22 Fast Myo and 44 H&E sections. C1 is retained for verification. The December 14 pooled models compared four patients with C2 through C6. C4 has no resolved types and just three evaluable H&E profiles. C5 Tissue-2 contains many nucleus-sized objects among type 1 calls. The automatic results preserve these limitations. See the QC report before interpreting the pooled or within-section results. No individual fibers are paired across stains.
+
+Use these commands to check the mounted run. The expanded verifier rechecks the slide inventory, original publication, review hashes, both color scores, model inputs, posterior annotations, gallery files and report links. The crop check independently rebuilds all levels from the scans in temporary storage and compares every JPEG tile. The input verifier uses that proof while the source and crop hashes match.
+
+```bash
+R=data/ASCC3_patients/results/20261214_C4-C6
+python -m unittest discover -s tests -v
+python -m tests.verify_study --staged-he --config "$R/original.yaml"
+python -m tests.verify_expanded crops
+python -m hierarchical_bayes validate --config "$R/bayes.yaml"
+python -m tests.verify_study --config "$R/config.yaml"
+python -m tests.verify_age_matched --config "$R/config.yaml"
+```
+
+### How the December 14 archive was built
+
+The following build commands describe the historical run with the original metadata snapshot. Use the December 15 commands above for the revised comparison. The archive verifier checks the original metadata checksum and accepts only the documented C4 Notes change in the live file.
+
+Use `python -m atpase.expanded_run STAGE` for the stages in this table. The code targets this specific inventory and checksummed archive. Preserve the signed review inputs with the data. A change to the images or labels requires reviewing the corresponding fields again.
+
+| Stage | Work and review inputs |
+|---|---|
+| `original` | Bind the historical study to `original.yaml`, seed the separate replay from its signed decisions and point `age.yaml` at the new output. Run `python -m atpase.he_visual_review build --config "$R/original.yaml"` and the staged check above. |
+| `segment` | Check all 28 NDPI hashes and the biopsy roster. Apply the six reviewed layouts in `atpase/expanded.py`, excluding HE_1 and duplicate scans. Run the frozen SAM settings on 39 new crops. |
+| `panels` | Verify and copy the original checkpoints, apply H&E cleanup and prepare review panels and blinded small-profile sheets. |
+| `publish` | Import `readings/panels.tsv` and `readings/small.json`. The latter records exceptions to nuclear staining on each reviewed 512-profile contact sheet. Reconcile against native masks and the original 5,323 decisions. |
+| `color-fields` | Score both methods on all Fast Myo profiles, then prepare the randomized neighboring fields, discordant cases and brightness overlays. |
+| `color-models` | Read `readings/color.txt`, publish both sets of calls, fit the four morphology models and two log-ratio sensitivity models, investigate C5 and render QC. |
+| `defect-fields` | Prepare anonymous H&E overviews and dark-patch candidates for the added sections. |
+| `position-fields` | Bind `detector/defect_decisions.json`, run the archived StarDist model and prepare score-hidden position fields. Verify the original 14 sections from both native label rasters. |
+| `measure` | Apply `readings/nuclear.tsv` and `readings/polygons.json`, remeasure new overlaps, verify exclusions and prepare the anonymous audit sheets. |
+| `positions` | Merge `readings/audit.txt` with the original audit by anonymous image hash, then publish and check all 44 sections. |
+
+The primary assignments use local blue minus red. The sensitivity assignments use the median pixel log ratio `log((B+1)/(R+1))` on the same eroded interiors. Both keep every ambiguous call and reason. Empty sections remain in the inventory and have no likelihood contribution for an outcome with no eligible observations. The strict prevalence models use minimum ratios below 0.25 and 0.75. The native overlap archive retains its original scoring convention.
+
+The final commands use compatible saved attempts when available. The age-matched refits read the original verified measurements. Verification checks those selected inputs against the expanded archive. The last plot step adds links to the completed study guide.
+
+```bash
+python -m tests.verify_expanded inputs
+python -m hierarchical_bayes.age_matched run --config "$R/age.yaml"
+python -m hierarchical_bayes run --config "$R/bayes.yaml"
+python -m atpase.stain_report
+python -m atpase.expanded_report
+python -m hierarchical_bayes plot --config "$R/bayes.yaml"
+python -m tests.verify_expanded reports
+python -m tests.verify_age_matched --config "$R/config.yaml"
+```
+
+## Original study commands
 
 | Command | Result |
 |---|---|

@@ -119,9 +119,11 @@ def diagnostic_figure(name, label):
 
 
 def section_report(sections, figures):
+    from atpase.tissues import tissue_names
+    names = tissue_names(pd.concat([sections.section_a, sections.section_b]).dropna())
     pairs = sections.loc[sections.status == "Estimated"]
     body = ["<h2 id='section-differences'>Within-person section differences</h2>",
-            "<p>Tissue-1 and Tissue-2 identify locations on the same slide, ordered top to bottom and then left to right. "
+            "<p>Tissue numbers identify locations on the same slide, ordered top to bottom and then left to right. "
             "The coordinates give the crop’s top-left pixel (x, y) at level 0. The order has no biological meaning. "
             "A change of +10% means that the fitted median in Tissue-2 is 10% larger than in Tissue-1. "
             "The all-fiber comparison includes unresolved type calls.</p>",
@@ -132,7 +134,7 @@ def section_report(sections, figures):
             "<p>Each 95% highest-density interval (HDI) describes one observed pair of crops. "
             "The estimates use the paired section effects at each saved draw, including the section-specific "
             "type slope for resolved types. The model assumes conditional independence of fibers within a section. "
-            "Nearby fibers can share local tissue effects. With one or two sections per person, these measurements "
+            "Nearby fibers can share local tissue effects. Within each biopsy, these measurements "
             "provide limited information about variation in a future section from the same biopsy.</p>",
             f"<p>The 95% HDI excludes zero in {pairs.supported.sum()} of {len(pairs)} estimated differences. "
             "Each table gives observed fiber counts and medians alongside the model estimate, its 95% HDI, "
@@ -149,11 +151,12 @@ def section_report(sections, figures):
                 count = getattr(r, f"n_{label}")
                 median = getattr(r, f"observed_median_{label}")
                 xy = f"({getattr(r, f'x_{label}_px')}, {getattr(r, f'y_{label}_px')})"
-                record[f"Tissue-{number} (x, y)"] = xy if pd.notna(count) else "—"
-                record[f"n Tissue-{number}"] = f"{count:,}" if pd.notna(count) else "—"
-                record[f"Median Tissue-{number} ({unit})"] = f"{median:,.1f}" if pd.notna(median) else "—"
+                ident = getattr(r, f"section_{label}")
+                record[f"Section {label.upper()} (x, y)"] = f"{names[ident]} {xy}" if pd.notna(count) else "—"
+                record[f"n {label.upper()}"] = f"{count:,}" if pd.notna(count) else "—"
+                record[f"Median {label.upper()} ({unit})"] = f"{median:,.1f}" if pd.notna(median) else "—"
             estimated = r.status == "Estimated"
-            record["Tissue-2 vs Tissue-1"] = annotation(r._asdict()) if estimated else r.status
+            record["B vs A"] = annotation(r._asdict()) if estimated else r.status
             record["R-hat"] = f"{r.r_hat:.5f}" if estimated else "—"
             record["Bulk ESS"] = f"{r.ess_bulk:,.0f}" if estimated else "—"
             record["Tail ESS"] = f"{r.ess_tail:,.0f}" if estimated else "—"
@@ -191,12 +194,21 @@ def render_report(a, contrasts, attempts, checks, figures, selected, sections):
     gallery = Path(a.effective["typing"]) / "overviews/index.html"
     gallery_link = (" · " + link(quote(os.path.relpath(gallery, a.output)), "Tissue maps of fiber types")
                     if gallery.is_file() else "")
+    caution = ""
+    if {"C5", "C6"} <= set(a.coverage.person) and (a.output.parents[1] / "index.html").is_file():
+        sparse = ('C4 contributes 45 unresolved profiles and no typed observations. Its second section has '
+                  'no accepted profiles. ' if "C4" in set(a.coverage.person) else '')
+        caution = (f'<p><strong>Staining and segmentation limits.</strong> {sparse}C5 Tissue-2 includes '
+                   'numerous nucleus-sized objects among type 1 calls. Treat its section differences and the pooled '
+                   'estimates as exploratory. See the <a href="../../stain_qc/report.html">staining QC and '
+                   'log-ratio refits</a> and the <a href="../../index.html">comparison with C2/C3</a>.</p>')
     body = ["<h1>ASCC3 fiber morphology by group and fiber type</h1>",
             f'<nav>Fast Myo morphology · <a href="he_nuclear/report.html">H&amp;E nuclear internalization</a>{gallery_link}</nav>',
             '<p><a href="#type-comparisons">Type 1 versus type 2</a> · <a href="#section-differences">Within-person section differences</a> · <a href="#diagnostics">Chain diagnostics</a> · <a href="#predictive">Model fit</a></p>',
             f"<p>{len(a.fibers):,} primary automatic Cellpose-SAM Fast Myo fibers from {len(a.coverage)} section crops, "
             f"{people['Patient']} patients and {people['Control']} controls. "
             f"The 95% highest-density interval excludes zero for {supported} of {len(table)} contrasts.</p>",
+            caution,
             f"<p>In {limited} of {len(selected)} final fits, a majority of observed lower or upper fiber "
             "quantiles fell outside their 95% predictive intervals. Interpret the group and fiber-type "
             "estimates alongside their uncertainty and the observed distributions below.</p>",

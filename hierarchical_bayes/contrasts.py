@@ -1,4 +1,6 @@
 """Summaries of joint posterior contrasts and within-biopsy crop comparisons."""
+from itertools import combinations
+
 import arviz as az
 import numpy as np
 import pandas as pd
@@ -48,34 +50,36 @@ def section_comparisons(a, post, metric, mode, design):
     rows, effects = [], {}
     for person, (group, _) in a.effective["specimens"].items():
         sections = inventory.loc[inventory.person == person]
-        if len(sections) not in (1, 2) or sections.slide.nunique() != 1:
-            raise ValueError(f"{person}: expected one or two section crops on the same slide")
-        for stratum in strata:
-            row = dict(metric=metric, mode=mode, stratum=stratum, group=group, person=person)
-            for label, section in zip(("a", "b"), sections.to_dict("records")):
-                ident = section["image_id"]
-                median_key = ident if mode == "all" else (ident, stratum)
-                row.update({f"section_{label}": ident, f"x_{label}_px": section["x"],
-                            f"y_{label}_px": section["y"], f"n_{label}": section[stratum],
-                            f"observed_median_{label}": medians.get(median_key, np.nan)})
-            if len(sections) == 1:
-                row["status"] = "One section available."
-            elif min(row["n_a"], row["n_b"]) == 0:
-                row["status"] = "No fibers of this type in one or both sections."
-            else:
-                # Population and person terms cancel within a stratum of the same biopsy.
-                a_id, b_id = row["section_a"], row["section_b"]
-                delta = coef.sel(term=f"section/{b_id}").values - coef.sel(term=f"section/{a_id}").values
-                if mode == "typed":
-                    weight = design.matrix[cells[b_id, stratum], design.coefficient_names.index("type")]
-                    slope = coef.sel(term=f"section_type/{b_id}").values - coef.sel(term=f"section_type/{a_id}").values
-                    delta += weight * slope
-                effects[f"{person}/{stratum}"] = 100 * np.expm1(delta)
-                row["status"] = "Estimated"
-            rows.append(row)
+        if sections.empty or sections.slide.nunique() != 1:
+            raise ValueError(f"{person}: expected section crops on the same slide")
+        records = sections.to_dict("records")
+        for pair in combinations(records, min(2, len(records))):
+            for stratum in strata:
+                row = dict(metric=metric, mode=mode, stratum=stratum, group=group, person=person)
+                for label, section in zip(("a", "b"), pair):
+                    ident = section["image_id"]
+                    median_key = ident if mode == "all" else (ident, stratum)
+                    row.update({f"section_{label}": ident, f"x_{label}_px": section["x"],
+                                f"y_{label}_px": section["y"], f"n_{label}": section[stratum],
+                                f"observed_median_{label}": medians.get(median_key, np.nan)})
+                if len(pair) == 1:
+                    row["status"] = "One section available."
+                elif min(row["n_a"], row["n_b"]) == 0:
+                    row["status"] = "No eligible pair."
+                else:
+                    # Population and person terms cancel within a stratum of the same biopsy.
+                    a_id, b_id = row["section_a"], row["section_b"]
+                    delta = coef.sel(term=f"section/{b_id}").values - coef.sel(term=f"section/{a_id}").values
+                    if mode == "typed":
+                        weight = design.matrix[cells[b_id, stratum], design.coefficient_names.index("type")]
+                        slope = coef.sel(term=f"section_type/{b_id}").values - coef.sel(term=f"section_type/{a_id}").values
+                        delta += weight * slope
+                    effects[str(len(rows))] = 100 * np.expm1(delta)
+                    row["status"] = "Estimated"
+                rows.append(row)
     summaries = posterior_summaries(effects)
-    for row in rows:
-        row.update(summaries.get(f"{row['person']}/{row['stratum']}", {}))
+    for i, row in enumerate(rows):
+        row.update(summaries.get(str(i), {}))
     columns = ["metric", "mode", "stratum", "group", "person", "status"]
     for label in ("a", "b"):
         columns.extend([f"section_{label}", f"x_{label}_px", f"y_{label}_px",

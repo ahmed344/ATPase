@@ -94,6 +94,11 @@ def reviewed_he_html(page_root, root, crops):
             'level-0 stain and outline crops before revealing the stronger automatic call. Cyan outlines '
             'mark retained fibers and orange outlines mark exclusions. Previous signed decisions apply '
             'outside the small-profile cohort.</p>']
+    old = root/"reviewed/original_small_profiles/frozen/candidates.csv"
+    if old.exists():
+        body.append('<p>Original decisions were replayed and preserved. New decisions used reduced paired '
+                    'views of native crops. Uncertain profiles were retained. Field scores below describe the '
+                    'original locked reference set only. ' + link(page_root, old, 'Original frozen candidates') + '</p>')
     for stain, path in crops:
         if stain != "H&E":
             continue
@@ -218,8 +223,8 @@ def apply_reviews(root, crops, inventory, *, verify_only, he_sections=None):
         tables.append(kept)
         decisions.append(local)
         notes.append(note)
-    fibers = pd.concat(tables, ignore_index=True)
-    reviewed = pd.concat(decisions, ignore_index=True)
+    fibers = pd.concat([t for t in tables if not t.empty], ignore_index=True)
+    reviewed = pd.concat([t for t in decisions if not t.empty], ignore_index=True)
     sections, people, groups = summaries(fibers, inventory)
     products = {"fibers.csv": fibers, "decisions.csv": reviewed, "sections.csv": sections,
                 "specimens.csv": people, "cohort.csv": groups}

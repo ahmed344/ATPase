@@ -46,7 +46,7 @@ def verify_preview(path, panels, meta, mask, excluded):
             raise ValueError(f"Native overlay or stain alignment differs: {panels}")
 
 
-def verify_automatic(root, crops):
+def verify_batch(root, crops):
     inventory = []
     tables = []
     for stain, path in crops:
@@ -62,7 +62,8 @@ def verify_automatic(root, crops):
                 raise ValueError(f"Section {key} mismatch: {dest}")
         if len(table) != auto["n_fibers"] or (table.area_um2 < inputs["eligibility"]["min_area_um2"]).any():
             raise ValueError(f"Automatic count or area cutoff mismatch: {dest}")
-        mask = verify_mask(dest / "fibers.ome.tif", path, table)
+        mask = verify_mask(dest / "fibers.ome.tif", path, table.astype({"label": int, "area_um2": float,
+                           "min_feret_um": float, "centroid_x_level0_px": float, "centroid_y_level0_px": float}))
         if spec(dest / "excluded.ome.tif") != spec(path):
             raise ValueError(f"Exclusion mask geometry differs: {dest}")
         excluded = read_mask(dest / "excluded.ome.tif")
@@ -88,9 +89,23 @@ def verify_automatic(root, crops):
                           "image_id": dest.name, "automatic": len(table), "automatic_exclusions": len(reasons),
                           "preview_width_px": meta["preview_size_wh"][0],
                           "preview_height_px": meta["preview_size_wh"][1]})
-        tables.append(table)
+        tables.append(table.astype({"label": int, "area_um2": float, "min_feret_um": float,
+                                    "centroid_x_level0_px": float, "centroid_y_level0_px": float}))
         print(f"Verified {stain} {dest.name}", flush=True)
     inventory = pd.DataFrame(inventory)
+    return pd.concat(tables, ignore_index=True), inventory
+
+
+def verify_automatic(root, crops):
+    from atpase.config import pool_config
+    if settings("runtime")["jobs"] > 1:
+        from concurrent.futures import ProcessPoolExecutor
+        from functools import partial
+        with ProcessPoolExecutor(max_workers=min(3,settings("runtime")["jobs"]), **pool_config()) as pool:
+            batches = list(pool.map(partial(verify_batch,root), ([crop] for crop in crops)))
+        fibers, inventory = [pd.concat(parts,ignore_index=True) for parts in zip(*batches)]
+    else:
+        fibers, inventory = verify_batch(root,crops)
     if inventory.groupby("stain").automatic.sum().to_dict() != settings("sam_publication")["reference_fibers"]:
         raise ValueError("Verified automatic fiber totals differ from the study inventory")
-    return pd.concat(tables, ignore_index=True), inventory
+    return fibers, inventory

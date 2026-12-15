@@ -46,7 +46,7 @@ def count_tables(data):
     numeric = ["benchmark", "excluded", "indeterminate", "positive", "negative", "evaluable", "zero_retained_nuclei",
                "internalized", "classified_overlaps", "unresolved_overlaps", "excluded_overlaps"]
     sections = data.sections[["group", "participant", "section", *numeric]].copy()
-    sections["complete_radial"] = sections.section.map(data.fibers.groupby("section").radial_eligible.sum())
+    sections["complete_radial"] = sections.section.map(data.fibers.groupby("section").radial_eligible.sum()).fillna(0).astype(int)
     people = rates(sections.drop(columns="section").groupby(["group", "participant"], as_index=False).sum())
     sections = rates(sections)
     means = sections.groupby("participant")[["indeterminate_negative_pct", "indeterminate_positive_pct"]].mean()
@@ -101,12 +101,23 @@ def publish_nuclear(a, data, models, roots):
     contrasts, participants, checks, attempts, fits, thresholds = [], [], [], [], [], []
     sections, people = count_tables(data)
     central = next(d for d in models if d.name == CENTRAL)
+    from .expanded_outcomes import full_counts, threshold_counts
+    expanded = "outcome_rules" in data.hashes
+    if expanded:
+        models_for_tables = [d if d.radial else full_counts(data,d) for d in models]
+        central = next(d for d in models_for_tables if d.name == CENTRAL)
+        primary = threshold_counts(data,data.cutoffs[0],strict=True).set_index("section")
+        for col in ("positive","negative","indeterminate","evaluable"):
+            data.sections[col] = data.sections.section.map(primary["n" if col=="evaluable" else col])
+        sections,people = count_tables(data)
+    else:
+        models_for_tables = models
     central_sections, central_people = central_counts(central)
     names = tissue_names(data.sections.section)
-    for design in (central, next(d for d in models if d.cutoff == data.cutoffs[0])):
+    for design in (d for d in models if d.name == CENTRAL or d.cutoff == data.cutoffs[0]):
         observed = strict_counts(data.fibers, design.cutoff).sort_index()
         fitted = design.cells.set_index("section")[["positive", "n"]].sort_index()
-        if not observed.equals(fitted):
+        if not observed.loc[observed.n.gt(0)].equals(fitted):
             raise ValueError(f"Strict cutoff {design.cutoff} gives different section counts from the saved model")
     for i, d in enumerate(models):
         root = roots[d.name]
@@ -131,7 +142,7 @@ def publish_nuclear(a, data, models, roots):
                               direction="farther inward" if d.radial else "higher prevalence",
                               probability=float((draws < 0 if d.radial else draws > 0).mean())))
         if not d.radial and d.name != CENTRAL:
-            thresholds.append(d.sections.merge(d.cells, validate="one_to_one", on="section").assign(cutoff=d.cutoff))
+            thresholds.append(models_for_tables[i].sections.merge(models_for_tables[i].cells, validate="one_to_one", on="section").assign(cutoff=d.cutoff))
         estimates_figure(d, estimates, draws, a.superplot_colors, figures)
         chain_figure(d, draws, figures)
         fits.append(dict(model=d.name, attempt=record["attempt"], divergences=record["divergences"],
@@ -172,13 +183,21 @@ def publish_nuclear(a, data, models, roots):
     tails = checks.loc[checks.model.eq("radial") & checks.statistic.isin(["q10", "q90"])]
     check_note = (f"{(~tails.inside).sum()} of {len(tails)} observed participant tail quantiles "
                   "(10th and 90th percentiles) fell outside the 95% predictive intervals.")
-    for name, fig in observed_figures(a, models, sections, cutoff_counts, contrasts, check_note):
+    for name, fig in observed_figures(a, models_for_tables, sections, cutoff_counts, contrasts, check_note):
         save_figure(fig, figures, name)
     hdi_columns = {"low": "95% HDI lower", "high": "95% HDI upper"}
     display = contrasts.drop(columns=["model", "interval"]).rename(columns={
         "outcome": "Outcome", "fibers": "Fibers", "units": "Units", "median": "Median difference",
         **hdi_columns, "direction": "Patient direction",
         "probability": "Directional probability"})
+    caution = ""
+    if expanded and (a.output.parents[1] / "index.html").is_file():
+        sparse = 'Only three evaluable fibers remain in C4. ' if "C4" in set(data.sections.participant) else ''
+        caution = (f'<p><strong>Measurement limits.</strong> {sparse}'
+                   'In the full inventory, the score-hidden reader agreed with 57 of 98 new audit examples, '
+                   'including 9 of 24 near the cutoff. '
+                   'Dark folds and irregular outlines complicate interpretation. The credible intervals condition on '
+                   'the recorded measurements. See the <a href="../../../index.html">expanded study overview</a>.</p>')
     body = ['<!doctype html><meta charset="utf-8"><title>H&amp;E nuclear internalization · ASCC3</title>',
             '<style>body{font:16px/1.5 system-ui;color:#20303b;max-width:1120px;margin:2em auto;padding:0 1em}'
             'table{border-collapse:collapse;font-variant-numeric:tabular-nums}th,td{padding:.3em .6em;'
@@ -192,6 +211,9 @@ def publish_nuclear(a, data, models, roots):
             f'nucleus. The negative calls include {sections.zero_retained_nuclei.sum():,} readable fibers with '
             f'zero retained nuclei. The radial model uses the minimum ratio in each of {sections.complete_radial.sum():,} '
             'fibers with at least one scored nucleus and complete retained position calls. Smaller ratios lie closer to the fiber center.</p>',
+            caution,
+            '<p>Sections with no evaluable fibers remain in the counts and have no weight in that model. '
+            'The same applies to participants without data for a given outcome.</p>',
             '<h2>Patient minus control in this cohort</h2><p>The binomial prevalence and beta radial models use '
             'a logit link, a participant-level patient effect and varying intercepts for participants and their '
             'nested sections. At every draw, we average section estimates within each participant, then average '

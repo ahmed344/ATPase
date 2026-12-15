@@ -53,6 +53,30 @@ def make_sheet(paths, boxes, dest):
     sheet.save(dest, quality=94)
 
 
+def prepare_field(ident, s, folder):
+    cfg = settings("he_nuclear_internalization")
+    folder.mkdir()
+    rgb, _, _ = read_level(s["path"], 4)
+    img = Image.fromarray(rgb)
+    img.thumbnail((1000,1000), Image.Resampling.LANCZOS)
+    img.save(folder/"overview.jpg", quality=94)
+    centers = s["fibers"][["centroid_x_level0_px","centroid_y_level0_px"]].to_numpy()
+    dims = np.array(s["shape"][::-1])
+    side = np.rint(cfg["qc_window_um"] / np.asarray(s["pitch"])).astype(int)
+    boxes = []
+    for y in (1/6, 1/2, 5/6):
+        for x in (1/6, 1/2, 5/6):
+            if len(centers):
+                center = centers[np.argmin(np.sum((centers/dims-(x,y))**2, axis=1))]
+            else:
+                center = dims * (x,y)
+            xy = np.clip(np.rint(center-side/2).astype(int), 0, dims-side)
+            boxes.append([*map(int,xy), *map(int,side)])
+    make_sheet(section_inputs(ident,s), boxes, folder/"fields.jpg")
+    files = {f.name:digest(f) for f in folder.iterdir()}
+    return dict(section=str(ident), overview_wh=list(img.size), boxes=boxes, files=files)
+
+
 def prepare(data):
     dest = root() / "review_fields"
     cfg = settings("he_nuclear_internalization")
@@ -65,25 +89,7 @@ def prepare(data):
             records = {}
             for idx, ident in enumerate(rng.permutation(sorted(data)), 1):
                 aid = f"H{idx:02d}"
-                s = data[ident]
-                folder = stage / aid
-                folder.mkdir()
-                rgb, _, _ = read_level(s["path"], 4)
-                img = Image.fromarray(rgb)
-                img.thumbnail((1000,1000), Image.Resampling.LANCZOS)
-                img.save(folder/"overview.jpg", quality=94)
-                centers = s["fibers"][["centroid_x_level0_px","centroid_y_level0_px"]].to_numpy()
-                dims = np.array(s["shape"][::-1])
-                side = np.rint(cfg["qc_window_um"] / np.asarray(s["pitch"])).astype(int)
-                boxes = []
-                for y in (1/6, 1/2, 5/6):
-                    for x in (1/6, 1/2, 5/6):
-                        near = np.argmin(np.sum((centers/dims-(x,y))**2, axis=1))
-                        xy = np.clip(np.rint(centers[near]-side/2).astype(int), 0, dims-side)
-                        boxes.append([*map(int,xy), *map(int,side)])
-                make_sheet(section_inputs(ident,s), boxes, folder/"fields.jpg")
-                files = {f.name:digest(f) for f in folder.iterdir()}
-                records[aid] = dict(section=str(ident), overview_wh=list(img.size), boxes=boxes, files=files)
+                records[aid] = prepare_field(ident,data[ident],stage/aid)
             write_json(stage/"manifest.json", dict(binding=binding, sections=records))
     manifest = read_json(dest/"manifest.json")
     if manifest["binding"] != binding:
@@ -165,11 +171,13 @@ def freeze(data,target=None):
                         or review_meta["image_sha256"]!=s["source_hash"]):
                     raise ValueError("Signed review differs from verified mask lineage")
                 verify_hash(review/"decisions.csv", review_meta["sha256"]["decisions.csv"])
-                decisions = pd.read_csv(review/"decisions.csv")
+                decisions = pd.read_csv(review/"decisions.csv", float_precision="round_trip",
+                                        dtype={"image_sha256": str, "mask_sha256": str, "sheet_sha256": str})
                 eligible = set(s["fibers"].label)
                 rejects = decisions[decisions.decision.eq("exclude") & decisions.label.isin(eligible)]
                 geometry = ["area_um2","centroid_x_level0_px","centroid_y_level0_px","min_feret_um"]
-                np.testing.assert_allclose(rejects[geometry], s["fibers"].set_index("label").loc[rejects.label,geometry],
+                np.testing.assert_allclose(rejects[geometry].to_numpy(float),
+                                           s["fibers"].set_index("label").loc[rejects.label,geometry].to_numpy(float),
                                            rtol=0, atol=1e-8)
                 for row in rejects.itertuples():
                     rows.append(("fiber",row.label,"signed fiber review",row.reason))

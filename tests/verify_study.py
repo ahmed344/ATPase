@@ -75,7 +75,13 @@ def verify_tissue_galleries(crops, analysis, nuclear):
         names = tissue_names(map(image_id, paths))
         root = study_path(key) / "overviews"
         manifest = json.loads((root / "manifest.json").read_text())
-        if manifest["binding"] != gallery_binding(stain, analysis, nuclear, config()):
+        expected_binding = gallery_binding(stain, analysis, nuclear, config())
+        if "extension" not in config().values and manifest["binding"] != expected_binding:
+            # The signed 27-section gallery predates empty-field rendering and
+            # parallel export. Verify its exact historical renderer and all bytes.
+            expected_binding["renderer_sha256"]["section_overviews.py"] = (
+                "4d2a5ffebac95702fdc976d0b4f6b9e91ad9da04fe174e70136bf9ce9316b66d")
+        if manifest["binding"] != expected_binding:
             raise ValueError(f"{stain} gallery has different source data or rendering settings")
         verify_links(root / "index.html")
         expected = set()
@@ -109,6 +115,9 @@ def verify_tissue_galleries(crops, analysis, nuclear):
 
 
 def main():
+    if "extension" in config().values:
+        from tests.verify_expanded import main as verify_expanded
+        return verify_expanded()
     root = study_path("cellpose_analysis")
     review = json.loads((root / "reviewed" / "verification.json").read_text())
     if not review.get("small_review_sha256") or len(review.get("he_sections_sha256", {})) != 14:

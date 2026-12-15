@@ -136,9 +136,11 @@ def fragment_ids(mask, rgb, scales, labels, centers_px):
     return result
 
 
-def color_calls(rgb, mask, table, scales, factors):
+def color_calls(rgb, mask, table, scales, factors, *, log_ratio=False):
     """Measure signed blue minus red within an eroded interior of each profile."""
     chroma = rgb[:, :, 2].astype(np.int16) - rgb[:, :, 0]
+    colors = np.full((len(table), 3), np.nan)
+    positions = {label: i for i, label in enumerate(table.label)}
     kernel = ellipse(max(1, round(settings("measurement")["interior_um"] / np.sqrt(np.prod(scales)))))
     labels = table.label.to_numpy(dtype=int)
     scores = np.full(int(labels.max(initial=0)) + 1, np.nan)
@@ -147,7 +149,13 @@ def color_calls(rgb, mask, table, scales, factors):
             continue
         region = (mask[box] == label).astype(np.uint8)
         core = cv2.erode(region, kernel, borderType=cv2.BORDER_CONSTANT, borderValue=0)
-        scores[label] = np.median(chroma[box][(core if core.any() else region) > 0])
+        inside = (core if core.any() else region) > 0
+        if log_ratio:
+            pixels = rgb[box][inside]
+            colors[positions[label]] = np.median(pixels, axis=0)
+            scores[label] = np.median(log_blue_red(pixels))
+        else:
+            scores[label] = np.median(chroma[box][inside])
     centers = table[CENTROIDS].to_numpy(float) / factors
     fragments = fragment_ids(mask, rgb, scales, labels, centers)
     with threadpool_limits(limits=settings("runtime")["model_threads"]):
@@ -157,11 +165,18 @@ def color_calls(rgb, mask, table, scales, factors):
     calls['typing_reason'] = calls.unresolved_reason.where(
         calls.fiber_type == 'unresolved', calls.fiber_type.map({
             'type_1': 'local light population', 'type_2': 'local dark population'}))
+    if log_ratio:
+        calls.columns = calls.columns.str.replace("blue_minus_red", "log_blue_red")
+        calls[["interior_r", "interior_g", "interior_b"]] = colors
     calls['fragment'] = fragments
     return table.reset_index(drop=True).join(calls)
 
 
-def type_section(item):
+def log_blue_red(rgb):
+    return np.log((rgb[..., 2] + 1.) / (rgb[..., 0] + 1.))
+
+
+def type_section(item, *, log_ratio=False):
     path, root, table, proof = item
     ident = image_id(path)
     dest = root / "images" / "Fast_Myo" / ident
@@ -188,7 +203,7 @@ def type_section(item):
     if sampled.shape != rgb.shape[:2]:
         raise ValueError(f"Stain and sampled mask shapes differ: {ident}")
     cv2.setNumThreads(settings("runtime")["opencv_threads"])
-    calls = color_calls(rgb, sampled, table, scales, stride)
+    calls = color_calls(rgb, sampled, table, scales, stride, log_ratio=log_ratio)
     print(f"{ident}: {len(calls):,} typed rows", flush=True)
     return calls, {"source_sha256": signature["source_sha256"], "stride_xy": stride,
                    "pixel_size_xy_um": scales, "sha256": section_hashes}
@@ -200,7 +215,7 @@ def run(jobs):
     root, output = study_path("cellpose_analysis"), study_path("sam_typing")
     manifest, fibers, proof, _ = fast_myo_tables(root, settings("sam_publication"))
     table_hashes = {k: proof[k] for k in ("fibers.csv", "sections.csv")}
-    if "sam_before_he_cleanup" in settings("paths")["main"]:
+    if "extension" not in config().values and "sam_before_he_cleanup" in settings("paths")["main"]:
         binding = original_fast_myo_binding(study_path("sam_before_he_cleanup"),
                                             settings("sam_publication"), manifest, fibers, proof)
         if binding is not None:
@@ -213,8 +228,10 @@ def run(jobs):
     with (output / ".typing.lock").open("a") as lock, TemporaryDirectory(dir=output) as temp:
         fcntl.flock(lock, fcntl.LOCK_EX)
         with ProcessPoolExecutor(max_workers=min(jobs, len(items)), **pool_config()) as pool:
-            results = list(pool.map(type_section, items))
-        calls = pd.concat([frame for frame, _ in results], ignore_index=True)
+            from functools import partial
+            use_ratio = config().values.get("extension", {}).get("color_score") == "log((B+1)/(R+1))"
+            results = list(pool.map(partial(type_section, log_ratio=use_ratio), items))
+        calls = pd.concat([frame for frame, _ in results if len(frame)], ignore_index=True)
         pd.testing.assert_frame_equal(calls[fibers.columns], fibers, check_exact=True)
         stage = Path(temp)
         calls.to_csv(stage / "typed_fibers.csv", index=False)

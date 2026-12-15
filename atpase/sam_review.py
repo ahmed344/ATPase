@@ -77,9 +77,10 @@ def review_section(root, stain, path, *, verify_only):
     saved = json.loads(marker.read_text())
     if saved["inputs"] != stamp or any(digest(dest / k) != saved["sha256"][k] for k in names):
         raise ValueError(f"Reviewed checkpoint differs: {dest}")
-    pd.testing.assert_frame_equal(pd.read_csv(dest / names[1]), kept.reset_index(drop=True))
-    pd.testing.assert_frame_equal(pd.read_csv(dest / names[2]), decisions)
-    reviewed = verify_mask(dest / names[0], path, kept)
+    pd.testing.assert_frame_equal(pd.read_csv(dest / names[1]), kept.reset_index(drop=True), check_dtype=not kept.empty)
+    pd.testing.assert_frame_equal(pd.read_csv(dest / names[2]), decisions, check_dtype=not decisions.empty)
+    reviewed = verify_mask(dest / names[0], path, kept.astype({"label": int, "area_um2": float,
+                           "min_feret_um": float, "centroid_x_level0_px": float, "centroid_y_level0_px": float}))
     # Geometry alone cannot distinguish every possible outline with the same measurements.
     original = read_mask(src / names[0])
     lut = np.zeros(int(original.max()) + 1, dtype=original.dtype)

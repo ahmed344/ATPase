@@ -16,7 +16,7 @@ def nuclear_parts(row, unit, digits):
 
 
 def radial_figure(a, observations, coverage, palette, contrast, check_note, style):
-    fig = plt.figure(figsize=(10.8, 8))
+    fig = plt.figure(figsize=(10.8, max(8, .35*(len(coverage)+len(a.superplot_colors)))))
     grid = fig.add_gridspec(1, 2, width_ratios=(3.4, 1), left=.08, right=.985,
                             bottom=.22, top=.79, wspace=.16)
     ax = fig.add_subplot(grid[0])
@@ -55,7 +55,7 @@ def bar_panel(ax, sections, numerator, denominator, colors, palette, count_label
     ticks, labels = [], []
     names = tissue_names(sections.section)
     markers = dict(zip(sorted(set(names.values()), key=lambda n: int(n.split("-")[1])),
-                       cycle(("o", "^", "D", "s", "v", "P", "X", "*"))))
+                       cycle(("o", "^", "D", "s", "v", "P", "X", "*", "<", ">", "h", "p"))))
     y = 0
     for group in GROUPS:
         members = sections.loc[sections.group.eq(group)]
@@ -90,7 +90,7 @@ def bar_panel(ax, sections, numerator, denominator, colors, palette, count_label
     ax.spines[["top", "right", "left"]].set_visible(False)
     handles = [Line2D([], [], linestyle="", marker=m, color="#51606A", label=n) for n, m in markers.items()]
     ax.legend(handles=handles, loc="upper center", bbox_to_anchor=(.5, -.14),
-              ncol=len(handles), frameon=False, fontsize=9)
+              ncol=min(6,len(handles)), frameon=False, fontsize=9)
 
 
 def percent_ticks(axes, positive, total):
@@ -102,7 +102,7 @@ def percent_ticks(axes, positive, total):
 
 
 def prevalence_figure(counts, model, contrasts, colors, palette):
-    fig, ax = plt.subplots(figsize=(10.8, 7.1))
+    fig, ax = plt.subplots(figsize=(10.8, max(7.1,counts.participant.nunique()*1.25)))
     fig.subplots_adjust(left=.08, right=.78, bottom=.28, top=.71)
     central = model.name == CENTRAL
     title = "Fibers with a central nucleus" if central else "Fibers with an internalized nucleus"
@@ -125,7 +125,7 @@ def prevalence_figure(counts, model, contrasts, colors, palette):
 
 
 def overlap_figure(sections, cutoff, colors, palette):
-    fig, ax = plt.subplots(figsize=(8, 5.8))
+    fig, ax = plt.subplots(figsize=(10.8, max(5.8,sections.participant.nunique()*1.25)))
     fig.subplots_adjust(left=.095, right=.69, bottom=.29, top=.79)
     fig.text(.055, .92, "Internalized nuclear overlaps", fontsize=20, weight="bold")
     fig.text(.055, .855, f"H&E   /   Observed overlaps at radial ratio ≤ {cutoff:.2f}", fontsize=12)

@@ -1,5 +1,6 @@
 """Publish tissue-named Fast Myo and H&E section galleries from verified measurements."""
 import argparse
+from concurrent.futures import ProcessPoolExecutor
 import fcntl
 from html import escape
 import json
@@ -12,7 +13,7 @@ import matplotlib
 import numpy as np
 from PIL import Image, ImageColor, ImageDraw, ImageFont
 
-from atpase.config import activate, config, load_config, parse_args, settings, study_path
+from atpase.config import activate, config, load_config, parse_args, pool_config, settings, study_path
 from atpase.images import image_id, read_level, read_mask, sections, spec
 from atpase.nuclear_display import position_classes
 from atpase.sam_inputs import verified_csv, verify_hash
@@ -40,6 +41,8 @@ def inside_edges(labels):
 
 
 def color_map(rgb, mask, fibers, classes, palette, filled):
+    if fibers.empty:
+        return rgb.copy()
     lookup = np.zeros(max(int(mask.max()), int(fibers.label.max())) + 1, np.uint8)
     colors = [(0, 0, 0)]
     for i, (key, (_, color)) in enumerate(palette.items(), 1):
@@ -69,6 +72,8 @@ def nucleus_edges(fmask, nmask, scored):
 
 def draw_rays(view, fibers, pairs, stride):
     image = Image.fromarray(view)
+    if pairs.empty:
+        return image
     draw = ImageDraw.Draw(image)
     centers = fibers.set_index("label")[["centroid_x_level0_px", "centroid_y_level0_px"]]
     def point(x, y):
@@ -209,6 +214,25 @@ def gallery_binding(stain, analysis, verified, study):
     return binding
 
 
+def _render(job):
+    path, stain, name, tmp, calls, record, verified, decision, central = job
+    ident = image_id(path)
+    slide, coords = ident.rsplit("__", 1)
+    stem = f"{name}_{coords}"
+    title = f"{slide.split()[0]} · {name} · {stain}"
+    stage = Path(tmp) / slide
+    stage.mkdir(exist_ok=True)
+    views = (fast_views(path, calls, record) if stain == "Fast Myo"
+             else nuclear_views(path, verified, decision, central))
+    kinds = []
+    for kind, view, legend in views:
+        export_pair(stage, stem, kind, view, title, legend)
+        kinds.append(kind)
+    ordered = [kind for kind in ("outline", "filled", "rays") if kind in kinds]
+    print(title,flush=True)
+    return title, ident, slide + "/" + stem, ordered
+
+
 def build(analysis, verified):
     central = analysis.config["nuclear"]["central_cutoff"]
     typing = study_path("sam_typing")
@@ -226,23 +250,16 @@ def build(analysis, verified):
         records = []
         with (gallery_dir / ".lock").open("a") as lock, TemporaryDirectory(dir=gallery_dir) as tmp:
             fcntl.flock(lock, fcntl.LOCK_EX)
+            jobs = []
             for path in paths:
                 ident = image_id(path)
-                slide, coords = ident.rsplit("__", 1)
-                name = names[ident]
-                stem = f"{name}_{coords}"
-                title = f"{slide.split()[0]} · {name} · {stain}"
-                stage = Path(tmp) / slide
-                stage.mkdir(exist_ok=True)
-                views = (fast_views(path, calls, typ["sections"][ident]) if stain == "Fast Myo"
-                         else nuclear_views(path, verified, qc[ident]["decision.json"], central))
-                kinds = []
-                for kind, view, legend in views:
-                    export_pair(stage, stem, kind, view, title, legend)
-                    kinds.append(kind)
-                ordered = [kind for kind in ("outline", "filled", "rays") if kind in kinds]
-                records.append((title, ident, slide + "/" + stem, ordered))
-                print(title, flush=True)
+                fast = stain == "Fast Myo"
+                jobs.append((path, stain, names[ident], tmp,
+                             calls.loc[calls.image_id.eq(ident)] if fast else None,
+                             typ["sections"][ident] if fast else None,
+                             None if fast else verified, None if fast else qc[ident]["decision.json"], central))
+            with ProcessPoolExecutor(max_workers=min(3,settings("runtime")["jobs"]), **pool_config()) as pool:
+                records = list(pool.map(_render,jobs))
             hashes = {}
             for stage in Path(tmp).iterdir():
                 dest = gallery_dir / stage.name
